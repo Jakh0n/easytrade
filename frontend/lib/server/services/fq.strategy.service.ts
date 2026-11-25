@@ -24,7 +24,8 @@ const VERDICT_LABELS: Record<FqAnalysisResponse["verdict"], string> = {
   avoid: "Kirmaslik",
 };
 
-const ANALYSIS_INTERVAL = "1h";
+export const FQ_INTERVAL = "1h";
+const ANALYSIS_INTERVAL = FQ_INTERVAL;
 const HTF_INTERVAL = "4h";
 const ANALYSIS_LIMIT = 500;
 const HTF_EMA_LEN = 200;
@@ -178,6 +179,7 @@ export function buildFqFromCandles(
     htfTimeframe: HTF_INTERVAL,
     htfBias,
     riskPercent: config.riskPct,
+    candleTime: candles.at(-1)?.openTime ?? null,
     generatedAt: new Date().toISOString(),
   };
 
@@ -194,6 +196,7 @@ export function buildFqFromCandles(
       trend: trendOf(state),
       setup: null,
       signalBarsAgo: null,
+      signalTime: null,
       indicators: {
         emaFast: state?.emaFast ?? 0,
         emaMid: state?.emaMid ?? 0,
@@ -288,6 +291,8 @@ export function buildFqFromCandles(
     trend: trendOf(state),
     setup: signalBarsAgo !== null ? trigger : null,
     signalBarsAgo,
+    signalTime:
+      signalBarsAgo !== null ? (candles[lastIndex - signalBarsAgo]?.openTime ?? null) : null,
     indicators: {
       emaFast: state.emaFast,
       emaMid: state.emaMid,

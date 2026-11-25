@@ -259,3 +259,37 @@ export async function getAll24hrTickers(
     handleBinanceError(error);
   }
 }
+
+interface FuturesExchangeInfoRaw {
+  symbols: { symbol: string; underlyingType?: string; contractType?: string; status?: string }[];
+}
+
+const CRYPTO_SYMBOLS_TTL_MS = 60 * 60_000;
+let cryptoSymbolsCache: { data: Set<string>; expiresAt: number } | null = null;
+
+/**
+ * Futures'dagi faqat kripto perpetual juftliklar (`underlyingType: "COIN"`).
+ * Binance endi metall, neft, aksiya ("TradFi": XAU, XAG, BZ, NVDA, DELL...) ham sotadi —
+ * strategiyalar ularda sinalmagan. Xato bo'lsa eski kesh qaytariladi.
+ */
+export async function getCryptoFuturesSymbols(): Promise<Set<string>> {
+  if (cryptoSymbolsCache && cryptoSymbolsCache.expiresAt > Date.now()) {
+    return cryptoSymbolsCache.data;
+  }
+  try {
+    const { data } = await axios.get<FuturesExchangeInfoRaw>(
+      `${FUTURES_BASE_URL}/fapi/v1/exchangeInfo`,
+      { timeout: 15_000 },
+    );
+    const symbols = new Set(
+      data.symbols
+        .filter((s) => s.underlyingType === "COIN" && s.contractType === "PERPETUAL" && s.status === "TRADING")
+        .map((s) => s.symbol),
+    );
+    cryptoSymbolsCache = { data: symbols, expiresAt: Date.now() + CRYPTO_SYMBOLS_TTL_MS };
+    return symbols;
+  } catch (error) {
+    if (cryptoSymbolsCache) return cryptoSymbolsCache.data;
+    handleBinanceError(error);
+  }
+}

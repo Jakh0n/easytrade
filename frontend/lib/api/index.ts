@@ -8,3 +8,4 @@ export * from "./alerts";
 export * from "./chat";
 export * from "./invest";
 export * from "./strategies";
+export * from "./cross-sectional";

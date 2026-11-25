@@ -10,6 +10,7 @@ import type {
 export type EmaSmcVerdict = "enter" | "wait" | "avoid";
 
 export interface EmaSmcAnalysis {
+  strategyId: "ema_smc";
   symbol: string;
   marketType: MarketType;
   currentPrice: number;
@@ -183,6 +184,7 @@ export async function buildEmaSmcAnalysis(
   if (!side) {
     const checklist = buildChecklist(false, null, false, false, false, 0);
     return {
+      strategyId: "ema_smc",
       symbol: symbol.toUpperCase(),
       marketType,
       currentPrice,
@@ -214,6 +216,7 @@ export async function buildEmaSmcAnalysis(
   if (!setup) {
     const checklist = buildChecklist(true, side, false, false, false, 0);
     return {
+      strategyId: "ema_smc",
       symbol: symbol.toUpperCase(),
       marketType,
       currentPrice,
@@ -258,6 +261,7 @@ export async function buildEmaSmcAnalysis(
     : null;
 
   return {
+    strategyId: "ema_smc",
     symbol: symbol.toUpperCase(),
     marketType,
     currentPrice,

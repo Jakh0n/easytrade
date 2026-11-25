@@ -1,10 +1,10 @@
 import { apiFetch } from "./client";
 import type {
   CustomStrategyId,
-  EmaSmcAnalysis,
   EmaSmcScreenerResponse,
   MarketType,
   StrategiesListResponse,
+  StrategyAnalysis,
 } from "./types";
 
 export function fetchStrategies(): Promise<StrategiesListResponse> {
@@ -29,8 +29,8 @@ export interface StrategyAnalyzePayload {
 
 export function analyzeStrategy(
   payload: StrategyAnalyzePayload,
-): Promise<EmaSmcAnalysis> {
-  return apiFetch<EmaSmcAnalysis>("/api/strategies/analyze", {
+): Promise<StrategyAnalysis> {
+  return apiFetch<StrategyAnalysis>("/api/strategies/analyze", {
     method: "POST",
     body: {
       strategyId: payload.strategyId,

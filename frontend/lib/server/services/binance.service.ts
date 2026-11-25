@@ -1,9 +1,11 @@
 import axios, { isAxiosError } from "axios";
 import { AppError } from "../utils/AppError";
 import type {
+  BinanceFundingRateRaw,
   BinanceKlineRaw,
   BinanceTicker24hrRaw,
   Candle,
+  FundingRate,
   MarketType,
   Ticker24hr,
 } from "../types/index";
@@ -134,6 +136,81 @@ export async function getKlines(
       expiresAt: Date.now() + KLINES_TTL_MS,
     });
     return candles;
+  } catch (error) {
+    handleBinanceError(error);
+  }
+}
+
+/** Highest `limit` each venue accepts for a single klines request. */
+export const MAX_KLINES_PER_REQUEST: Record<MarketType, number> = {
+  spot: 1000,
+  futures: 1500,
+};
+
+/** Highest `limit` the futures funding-rate endpoint accepts. */
+export const MAX_FUNDING_PER_REQUEST = 1000;
+
+/**
+ * One page of historical klines starting at `startTime`. Deliberately uncached:
+ * range requests are used to build multi-year datasets, and caching thousands of
+ * distinct pages would only grow memory without ever being reused.
+ */
+export async function getKlinesRange(
+  symbol: string,
+  interval: string,
+  startTime: number,
+  endTime: number,
+  marketType: MarketType = "futures",
+): Promise<Candle[]> {
+  try {
+    const { data } = await axios.get<BinanceKlineRaw[]>(
+      `${getBaseUrl(marketType)}${getKlinesPath(marketType)}`,
+      {
+        params: {
+          symbol: symbol.toUpperCase(),
+          interval,
+          startTime,
+          endTime,
+          limit: MAX_KLINES_PER_REQUEST[marketType],
+        },
+        timeout: 20_000,
+      },
+    );
+
+    return data.map(parseKline);
+  } catch (error) {
+    handleBinanceError(error);
+  }
+}
+
+/**
+ * One page of realised funding settlements (futures only). Funding is a real
+ * holding cost on perpetuals, so a backtest that ignores it overstates every
+ * trade that stays open across a settlement.
+ */
+export async function getFundingRateRange(
+  symbol: string,
+  startTime: number,
+  endTime: number,
+): Promise<FundingRate[]> {
+  try {
+    const { data } = await axios.get<BinanceFundingRateRaw[]>(
+      `${FUTURES_BASE_URL}/fapi/v1/fundingRate`,
+      {
+        params: {
+          symbol: symbol.toUpperCase(),
+          startTime,
+          endTime,
+          limit: MAX_FUNDING_PER_REQUEST,
+        },
+        timeout: 20_000,
+      },
+    );
+
+    return data.map((item) => ({
+      fundingTime: item.fundingTime,
+      rate: Number(item.fundingRate),
+    }));
   } catch (error) {
     handleBinanceError(error);
   }

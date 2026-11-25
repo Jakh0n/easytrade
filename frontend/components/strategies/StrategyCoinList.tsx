@@ -90,7 +90,11 @@ export function StrategyCoinList({
         <div>
           <h2 className="text-sm font-semibold">Strategiya bo&apos;yicha coinlar</h2>
           <p className="text-xs text-muted-foreground">
-            EMA 200 + SMC shartlariga mos setuplar
+            {strategyId === "lux_smc"
+              ? "BOS/CHoCH + Order Block retest setuplari"
+              : strategyId === "fq_v3"
+                ? "EMA trend + pullback / breakout setuplari"
+                : "EMA 200 + SMC shartlariga mos setuplar"}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -239,6 +243,23 @@ export function StrategyCoinList({
                     {coin.entryType && (
                       <Badge variant="outline" className="text-xs">
                         {coin.entryType.toUpperCase()}
+                      </Badge>
+                    )}
+                    {coin.setup && (
+                      <Badge variant="outline" className="text-xs">
+                        {coin.setup === "breakout" ? "BO" : "PB"}
+                      </Badge>
+                    )}
+                    {coin.obSignal && (
+                      <Badge
+                        variant="outline"
+                        className={
+                          coin.obSignal === "buy"
+                            ? "text-xs text-emerald-600 dark:text-emerald-400"
+                            : "text-xs text-red-600 dark:text-red-400"
+                        }
+                      >
+                        {coin.obSignal === "buy" ? "BUY" : "SELL"}
                       </Badge>
                     )}
                   </div>

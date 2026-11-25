@@ -137,6 +137,54 @@ export interface ScreenerResponse {
   coins: ScreenerCoin[];
 }
 
+export type ExposureMode = "market_neutral" | "long_only" | "short_only";
+
+export interface CrossSectionalPosition {
+  symbol: string;
+  side: "long" | "short";
+  score: number;
+  lookbackReturn: number;
+  allocationPercent: number;
+  price: number;
+  notional: number;
+  quantity: number;
+}
+
+export interface CrossSectionalRank {
+  symbol: string;
+  rank: number;
+  score: number;
+  lookbackReturn: number;
+  volatility: number;
+  inBook: boolean;
+}
+
+export interface CrossSectionalBook {
+  interval: string;
+  marketType: MarketType;
+  capital: number;
+  asOf: string;
+  rebalanceEveryBars: number;
+  universeSize: number;
+  ranked: number;
+  skipReason: "universe_too_small" | "scores_too_weak" | null;
+  grossExposure: number;
+  netExposure: number;
+  positions: CrossSectionalPosition[];
+  ranking: CrossSectionalRank[];
+  skippedSymbols: string[];
+  updatedAt: string;
+}
+
+export interface CrossSectionalParams {
+  interval?: "4h" | "1d";
+  marketType?: MarketType;
+  capital?: number;
+  positionsPerLeg?: number;
+  grossLeverage?: number;
+  exposure?: ExposureMode;
+}
+
 export interface BacktestStrategyStat {
   strategy: StrategyType;
   label: string;
@@ -316,7 +364,7 @@ export interface InvestScreenerResponse {
   coins: InvestScreenerCoin[];
 }
 
-export type CustomStrategyId = "ema_smc";
+export type CustomStrategyId = "ema_smc" | "lux_smc" | "fq_v3";
 
 export type EmaSmcVerdict = "enter" | "wait" | "avoid";
 
@@ -353,6 +401,8 @@ export interface EmaSmcScreenerCoin {
   sweep: { level: number; levelType: string } | null;
   structure: { type: "bos" | "choch"; level: number } | null;
   opportunityScore: number;
+  obSignal?: "buy" | "sell" | null;
+  setup?: "pullback" | "breakout" | null;
 }
 
 export interface EmaSmcScreenerResponse {
@@ -364,6 +414,7 @@ export interface EmaSmcScreenerResponse {
 }
 
 export interface EmaSmcAnalysis {
+  strategyId: "ema_smc";
   symbol: string;
   marketType: MarketType;
   currentPrice: number;
@@ -390,3 +441,98 @@ export interface EmaSmcAnalysis {
   checklist: StrategyChecklistItem[];
   generatedAt: string;
 }
+
+export type LuxSmcZone = "premium" | "equilibrium" | "discount";
+
+export interface LuxSmcAnalysis {
+  strategyId: "lux_smc";
+  symbol: string;
+  marketType: MarketType;
+  currentPrice: number;
+  side: TradeSide;
+  verdict: EmaSmcVerdict;
+  verdictLabel: string;
+  score: number;
+  reason: string;
+  timeframe: string;
+  swingTrend: "bullish" | "bearish" | null;
+  internalTrend: "bullish" | "bearish" | null;
+  swingStructure: {
+    type: "bos" | "choch";
+    bias: "bullish" | "bearish";
+    level: number;
+  } | null;
+  internalStructure: {
+    type: "bos" | "choch";
+    bias: "bullish" | "bearish";
+    level: number;
+  } | null;
+  equalHighsLows: {
+    eqh: number | null;
+    eql: number | null;
+  };
+  orderBlocks: Array<{
+    bias: "bullish" | "bearish";
+    scope: "internal" | "swing";
+    high: number;
+    low: number;
+    signalled: boolean;
+  }>;
+  fairValueGaps: Array<{
+    bias: "bullish" | "bearish";
+    top: number;
+    bottom: number;
+  }>;
+  zone: LuxSmcZone | null;
+  signal: {
+    type: "buy" | "sell";
+    scope: "internal" | "swing";
+    zone: [number, number];
+  } | null;
+  entryType: "ob" | null;
+  entryZone: [number, number] | null;
+  stopLoss: number;
+  takeProfit: number;
+  riskReward: number;
+  checklist: StrategyChecklistItem[];
+  generatedAt: string;
+}
+
+export interface FqAnalysis {
+  strategyId: "fq_v3";
+  symbol: string;
+  marketType: MarketType;
+  currentPrice: number;
+  side: TradeSide;
+  verdict: EmaSmcVerdict;
+  verdictLabel: string;
+  score: number;
+  reason: string;
+  timeframe: string;
+  htfTimeframe: string;
+  trend: "up" | "down" | "neutral";
+  htfBias: "bullish" | "bearish" | null;
+  setup: "pullback" | "breakout" | null;
+  signalBarsAgo: number | null;
+  indicators: {
+    emaFast: number;
+    emaMid: number;
+    emaSlow: number;
+    rsi: number;
+    adx: number;
+    diPlus: number;
+    diMinus: number;
+    atr: number;
+  };
+  entry: number;
+  stopLoss: number;
+  tp1: number;
+  tp2: number;
+  takeProfit: number;
+  riskReward: number;
+  riskPercent: number;
+  checklist: StrategyChecklistItem[];
+  generatedAt: string;
+}
+
+export type StrategyAnalysis = EmaSmcAnalysis | LuxSmcAnalysis | FqAnalysis;

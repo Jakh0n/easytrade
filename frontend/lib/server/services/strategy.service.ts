@@ -59,12 +59,25 @@ export interface VerdictResult {
   btcNote?: string;
 }
 
+/**
+ * Indicator series aligned index-for-index with `StrategyInput.candles`.
+ * Callers that already walk a long candle history (the backtest engine) pass
+ * these in so the strategy reads values instead of recomputing EMA/RSI over the
+ * whole window on every bar. Omitting them keeps the original behaviour.
+ */
+export interface StrategySeries {
+  ema50: number[];
+  ema200: number[];
+  rsi: number[];
+}
+
 export interface StrategyInput {
   candles: Candle[];
   currentPrice: number;
   trend: Trend;
   indicators: AnalysisIndicators;
   marketType: MarketType;
+  series?: StrategySeries;
 }
 
 const STRATEGY_LABELS: Record<StrategyType, string> = {
@@ -242,8 +255,13 @@ function findRecentEmaCross(
 function rsiAtIndex(
   closes: number[],
   index: number,
+  rsiSeries?: number[],
   period: number = 14,
 ): number {
+  if (rsiSeries) {
+    return rsiSeries[index] ?? NaN;
+  }
+
   if (index < period) {
     return NaN;
   }
@@ -286,6 +304,7 @@ function detectBreakoutDirection(
 function detectDivergence(
   candles: Candle[],
   closes: number[],
+  rsiSeries?: number[],
 ): "bullish" | "bearish" | null {
   const recent = candles.slice(-60);
   const offset = candles.length - recent.length;
@@ -295,8 +314,8 @@ function detectDivergence(
   if (swingLows.length >= 2) {
     const first = swingLows[swingLows.length - 2]!;
     const second = swingLows[swingLows.length - 1]!;
-    const rsiFirst = rsiAtIndex(closes, first.index + offset);
-    const rsiSecond = rsiAtIndex(closes, second.index + offset);
+    const rsiFirst = rsiAtIndex(closes, first.index + offset, rsiSeries);
+    const rsiSecond = rsiAtIndex(closes, second.index + offset, rsiSeries);
 
     if (
       !Number.isNaN(rsiFirst) &&
@@ -311,8 +330,8 @@ function detectDivergence(
   if (swingHighs.length >= 2) {
     const first = swingHighs[swingHighs.length - 2]!;
     const second = swingHighs[swingHighs.length - 1]!;
-    const rsiFirst = rsiAtIndex(closes, first.index + offset);
-    const rsiSecond = rsiAtIndex(closes, second.index + offset);
+    const rsiFirst = rsiAtIndex(closes, first.index + offset, rsiSeries);
+    const rsiSecond = rsiAtIndex(closes, second.index + offset, rsiSeries);
 
     if (
       !Number.isNaN(rsiFirst) &&
@@ -462,7 +481,7 @@ function scoreRsiDivergence(
   input: StrategyInput,
   closes: number[],
 ): StrategyCandidate {
-  const divergence = detectDivergence(input.candles, closes);
+  const divergence = detectDivergence(input.candles, closes, input.series?.rsi);
   const { indicators, trend } = input;
   const rsiRecovering =
     divergence === "bullish"
@@ -509,8 +528,8 @@ function scoreRsiDivergence(
 
 export function detectStrategy(input: StrategyInput): StrategyDetection {
   const closes = input.candles.map((candle) => candle.close);
-  const ema50 = calculateEMA(closes, 50);
-  const ema200 = calculateEMA(closes, 200);
+  const ema50 = input.series?.ema50 ?? calculateEMA(closes, 50);
+  const ema200 = input.series?.ema200 ?? calculateEMA(closes, 200);
 
   const candidates: StrategyCandidate[] = [
     scoreBreakoutRetest(input),
@@ -887,8 +906,8 @@ function buildEmaCrossoverVerdict(
   strategy: StrategyDetection,
 ): VerdictResult {
   const closes = input.candles.map((candle) => candle.close);
-  const ema50 = calculateEMA(closes, 50);
-  const ema200 = calculateEMA(closes, 200);
+  const ema50 = input.series?.ema50 ?? calculateEMA(closes, 50);
+  const ema200 = input.series?.ema200 ?? calculateEMA(closes, 200);
   const cross = findRecentEmaCross(ema50, ema200);
   const { currentPrice, indicators, marketType } = input;
 
@@ -1029,7 +1048,7 @@ function buildRsiDivergenceVerdict(
   strategy: StrategyDetection,
 ): VerdictResult {
   const closes = input.candles.map((candle) => candle.close);
-  const divergence = detectDivergence(input.candles, closes);
+  const divergence = detectDivergence(input.candles, closes, input.series?.rsi);
   const { currentPrice, indicators, marketType } = input;
 
   if (divergence === "bearish" && marketType === "futures") {

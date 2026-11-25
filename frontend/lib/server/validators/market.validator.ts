@@ -65,7 +65,7 @@ export type BacktestQuery = z.infer<typeof backtestQuerySchema>;
 export type InvestBody = z.infer<typeof investBodySchema>;
 export type InvestScreenerQuery = z.infer<typeof investScreenerQuerySchema>;
 
-export const strategyIdSchema = z.enum(["ema_smc"]);
+export const strategyIdSchema = z.enum(["ema_smc", "lux_smc", "fq_v3"]);
 
 export const strategyScreenerQuerySchema = z.object({
   strategyId: strategyIdSchema.default("ema_smc"),

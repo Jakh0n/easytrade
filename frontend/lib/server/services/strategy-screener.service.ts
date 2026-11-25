@@ -1,6 +1,9 @@
 import { buildEmaSmcAnalysis } from "./ema-smc.strategy.service";
+import { buildLuxSmcAnalysis } from "./lux-smc.strategy.service";
+import { buildFqAnalysis } from "./fq.strategy.service";
 import { getAll24hrTickers } from "./binance.service";
 import type {
+  CustomStrategyId,
   EmaSmcScreenerCoinResult,
   EmaSmcScreenerResponse,
   MarketType,
@@ -77,6 +80,7 @@ export function computeEmaSmcOpportunityScore(params: {
   hasSweep: boolean;
   hasStructure: boolean;
   quoteVolume: number;
+  hasSignal?: boolean;
 }): number {
   let total = params.score;
 
@@ -85,6 +89,7 @@ export function computeEmaSmcOpportunityScore(params: {
 
   if (params.hasSweep) total += 10;
   if (params.hasStructure) total += 8;
+  if (params.hasSignal) total += 10;
   total += Math.min(12, params.riskReward * 3);
 
   if (params.quoteVolume > 5_000_000) total += 5;
@@ -135,16 +140,111 @@ async function scanSymbol(
   }
 }
 
-export async function runEmaSmcScreener(
-  marketType: MarketType = "futures",
-  limit: number = RESULT_LIMIT,
-): Promise<EmaSmcScreenerResponse> {
-  const cacheKey = `ema_smc:${marketType}:${limit}`;
+async function scanLuxSmcSymbol(
+  symbol: string,
+  priceChangePercent: number,
+  quoteVolume: number,
+  marketType: MarketType,
+): Promise<EmaSmcScreenerCoinResult | null> {
+  try {
+    const analysis = await buildLuxSmcAnalysis(symbol, marketType);
 
-  if (cache && cache.key === cacheKey && cache.expiresAt > Date.now()) {
-    return cache.data;
+    if (analysis.verdict === "avoid") return null;
+
+    const structure = analysis.swingStructure
+      ? { type: analysis.swingStructure.type, level: analysis.swingStructure.level }
+      : analysis.internalStructure
+        ? {
+            type: analysis.internalStructure.type,
+            level: analysis.internalStructure.level,
+          }
+        : null;
+
+    return {
+      symbol: analysis.symbol,
+      currentPrice: analysis.currentPrice,
+      priceChangePercent,
+      quoteVolume,
+      side: analysis.side,
+      verdict: analysis.verdict,
+      verdictLabel: analysis.verdictLabel,
+      score: analysis.score,
+      reason: analysis.reason,
+      trendDirection: analysis.swingTrend ?? "bullish",
+      riskReward: analysis.riskReward,
+      entryType: analysis.entryType,
+      stopLoss: analysis.stopLoss,
+      takeProfit: analysis.takeProfit,
+      sweep: null,
+      structure,
+      opportunityScore: computeEmaSmcOpportunityScore({
+        score: analysis.score,
+        verdict: analysis.verdict,
+        riskReward: analysis.riskReward,
+        hasSweep: false,
+        hasStructure: structure !== null,
+        hasSignal: analysis.signal !== null,
+        quoteVolume,
+      }),
+      obSignal: analysis.signal?.type ?? null,
+    };
+  } catch {
+    return null;
   }
+}
 
+async function scanFqSymbol(
+  symbol: string,
+  priceChangePercent: number,
+  quoteVolume: number,
+  marketType: MarketType,
+): Promise<EmaSmcScreenerCoinResult | null> {
+  try {
+    const analysis = await buildFqAnalysis(symbol, marketType);
+
+    if (analysis.verdict === "avoid") return null;
+
+    return {
+      symbol: analysis.symbol,
+      currentPrice: analysis.currentPrice,
+      priceChangePercent,
+      quoteVolume,
+      side: analysis.side,
+      verdict: analysis.verdict,
+      verdictLabel: analysis.verdictLabel,
+      score: analysis.score,
+      reason: analysis.reason,
+      trendDirection: analysis.side === "short" ? "bearish" : "bullish",
+      riskReward: analysis.riskReward,
+      entryType: null,
+      stopLoss: analysis.stopLoss,
+      takeProfit: analysis.takeProfit,
+      sweep: null,
+      structure: null,
+      setup: analysis.setup,
+      opportunityScore: computeEmaSmcOpportunityScore({
+        score: analysis.score,
+        verdict: analysis.verdict,
+        riskReward: analysis.riskReward,
+        hasSweep: false,
+        hasStructure: false,
+        hasSignal: analysis.signalBarsAgo !== null,
+        quoteVolume,
+      }),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function scanUniverse(
+  marketType: MarketType,
+  worker: (
+    symbol: string,
+    priceChangePercent: number,
+    quoteVolume: number,
+  ) => Promise<EmaSmcScreenerCoinResult | null>,
+): Promise<{ scanned: number; coins: EmaSmcScreenerCoinResult[] }> {
   const tickers = await getAll24hrTickers(marketType);
 
   const eligible = tickers
@@ -157,22 +257,50 @@ export async function runEmaSmcScreener(
 
   const candidates = eligible.slice(0, MAX_SCAN);
 
-  const scanned = await runPool(candidates, CONCURRENCY, (ticker) =>
-    scanSymbol(
-      ticker.symbol,
-      ticker.priceChangePercent,
-      ticker.quoteVolume,
-      marketType,
-    ),
+  const coins = await runPool(candidates, CONCURRENCY, (ticker) =>
+    worker(ticker.symbol, ticker.priceChangePercent, ticker.quoteVolume),
   );
 
-  const coins = scanned
+  return { scanned: candidates.length, coins };
+}
+
+export async function runEmaSmcScreener(
+  marketType: MarketType = "futures",
+  limit: number = RESULT_LIMIT,
+): Promise<EmaSmcScreenerResponse> {
+  return runStrategyScreener("ema_smc", marketType, limit);
+}
+
+export async function runStrategyScreener(
+  strategyId: CustomStrategyId,
+  marketType: MarketType = "futures",
+  limit: number = RESULT_LIMIT,
+): Promise<EmaSmcScreenerResponse> {
+  const cacheKey = `${strategyId}:${marketType}:${limit}`;
+
+  if (cache && cache.key === cacheKey && cache.expiresAt > Date.now()) {
+    return cache.data;
+  }
+
+  const { scanned, coins: rawCoins } = await scanUniverse(
+    marketType,
+    strategyId === "lux_smc"
+      ? (symbol, change, volume) =>
+          scanLuxSmcSymbol(symbol, change, volume, marketType)
+      : strategyId === "fq_v3"
+        ? (symbol, change, volume) =>
+            scanFqSymbol(symbol, change, volume, marketType)
+        : (symbol, change, volume) =>
+            scanSymbol(symbol, change, volume, marketType),
+  );
+
+  const coins = rawCoins
     .sort((a, b) => b.opportunityScore - a.opportunityScore)
     .slice(0, limit);
 
   const response: EmaSmcScreenerResponse = {
-    strategyId: "ema_smc",
-    scanned: candidates.length,
+    strategyId,
+    scanned,
     marketType,
     updatedAt: new Date().toISOString(),
     coins,

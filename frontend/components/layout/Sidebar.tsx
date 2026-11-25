@@ -8,6 +8,7 @@ import {
   LineChart,
   PiggyBank,
   Radar,
+  Scale,
   Settings,
   Star,
   type LucideIcon,
@@ -25,6 +26,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Boshqaruv paneli", icon: LayoutDashboard },
   { href: "/screener", label: "Skrining", icon: Radar },
+  { href: "/portfolio", label: "Portfel kitobi", icon: Scale },
   { href: "/strategies", label: "Strategiyalar", icon: Layers },
   { href: "/analyze", label: "Tahlil", icon: LineChart },
   { href: "/invest", label: "Investitsiya", icon: PiggyBank },

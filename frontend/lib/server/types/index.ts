@@ -36,7 +36,32 @@ export interface BinanceTicker24hrRaw {
   quoteVolume: string;
 }
 
+/** Binance /fapi/v1/fundingRate raw response item */
+export interface BinanceFundingRateRaw {
+  symbol: string;
+  fundingRate: string;
+  fundingTime: number;
+}
+
+/** One realised funding settlement. `rate` is a fraction, not a percent. */
+export interface FundingRate {
+  fundingTime: number;
+  rate: number;
+}
+
 export type Trend = "bullish" | "bearish" | "neutral";
+
+/**
+ * Market state a strategy has to survive. Regime decides which playbook is
+ * allowed to fire — the same setup that prints money in a trend bleeds in a range.
+ */
+export type MarketRegime =
+  | "trend_up"
+  | "trend_down"
+  | "range"
+  | "squeeze"
+  | "volatile_chop"
+  | "unknown";
 export type VolumeStatus = "high" | "normal" | "low";
 export type MarketType = "spot" | "futures";
 export type TradeSide = "long" | "short" | null;
@@ -191,6 +216,51 @@ export interface ScreenerResponse {
   coins: ScreenerCoinResult[];
 }
 
+/** One line of the cross-sectional book: what to hold and how much of it. */
+export interface CrossSectionalPositionResult {
+  symbol: string;
+  side: "long" | "short";
+  /** Momentum score relative to the universe median. */
+  score: number;
+  /** Lookback return that produced the score. */
+  lookbackReturn: number;
+  /** Share of capital, always positive; `side` carries the direction. */
+  allocationPercent: number;
+  price: number;
+  notional: number;
+  quantity: number;
+}
+
+/** A symbol that was ranked but did not make the book. */
+export interface CrossSectionalRankResult {
+  symbol: string;
+  rank: number;
+  score: number;
+  lookbackReturn: number;
+  volatility: number;
+  inBook: boolean;
+}
+
+export interface CrossSectionalBookResponse {
+  interval: string;
+  marketType: MarketType;
+  capital: number;
+  /** Close time of the last finished bar the ranking is based on. */
+  asOf: string;
+  /** Bars between rebalances, in `interval` units. */
+  rebalanceEveryBars: number;
+  universeSize: number;
+  ranked: number;
+  /** Set when the ranking produced no book, with the reason why. */
+  skipReason: "universe_too_small" | "scores_too_weak" | null;
+  grossExposure: number;
+  netExposure: number;
+  positions: CrossSectionalPositionResult[];
+  ranking: CrossSectionalRankResult[];
+  skippedSymbols: string[];
+  updatedAt: string;
+}
+
 export interface EquityPoint {
   date: string;
   cumulativePnl: number;
@@ -324,7 +394,7 @@ export interface BacktestSummary {
   generatedAt: string;
 }
 
-export type CustomStrategyId = "ema_smc";
+export type CustomStrategyId = "ema_smc" | "lux_smc" | "fq_v3";
 
 export type EmaSmcVerdict = "enter" | "wait" | "avoid";
 
@@ -361,6 +431,8 @@ export interface EmaSmcScreenerCoinResult {
   sweep: { level: number; levelType: string } | null;
   structure: { type: "bos" | "choch"; level: number } | null;
   opportunityScore: number;
+  obSignal?: "buy" | "sell" | null;
+  setup?: "pullback" | "breakout" | null;
 }
 
 export interface EmaSmcScreenerResponse {
@@ -372,6 +444,7 @@ export interface EmaSmcScreenerResponse {
 }
 
 export interface EmaSmcAnalysisResponse {
+  strategyId: "ema_smc";
   symbol: string;
   marketType: MarketType;
   currentPrice: number;
@@ -398,3 +471,101 @@ export interface EmaSmcAnalysisResponse {
   checklist: StrategyChecklistItem[];
   generatedAt: string;
 }
+
+export type LuxSmcZone = "premium" | "equilibrium" | "discount";
+
+export interface LuxSmcAnalysisResponse {
+  strategyId: "lux_smc";
+  symbol: string;
+  marketType: MarketType;
+  currentPrice: number;
+  side: TradeSide;
+  verdict: EmaSmcVerdict;
+  verdictLabel: string;
+  score: number;
+  reason: string;
+  timeframe: string;
+  swingTrend: "bullish" | "bearish" | null;
+  internalTrend: "bullish" | "bearish" | null;
+  swingStructure: {
+    type: "bos" | "choch";
+    bias: "bullish" | "bearish";
+    level: number;
+  } | null;
+  internalStructure: {
+    type: "bos" | "choch";
+    bias: "bullish" | "bearish";
+    level: number;
+  } | null;
+  equalHighsLows: {
+    eqh: number | null;
+    eql: number | null;
+  };
+  orderBlocks: Array<{
+    bias: "bullish" | "bearish";
+    scope: "internal" | "swing";
+    high: number;
+    low: number;
+    signalled: boolean;
+  }>;
+  fairValueGaps: Array<{
+    bias: "bullish" | "bearish";
+    top: number;
+    bottom: number;
+  }>;
+  zone: LuxSmcZone | null;
+  signal: {
+    type: "buy" | "sell";
+    scope: "internal" | "swing";
+    zone: [number, number];
+  } | null;
+  entryType: "ob" | null;
+  entryZone: [number, number] | null;
+  stopLoss: number;
+  takeProfit: number;
+  riskReward: number;
+  checklist: StrategyChecklistItem[];
+  generatedAt: string;
+}
+
+export interface FqAnalysisResponse {
+  strategyId: "fq_v3";
+  symbol: string;
+  marketType: MarketType;
+  currentPrice: number;
+  side: TradeSide;
+  verdict: EmaSmcVerdict;
+  verdictLabel: string;
+  score: number;
+  reason: string;
+  timeframe: string;
+  htfTimeframe: string;
+  trend: "up" | "down" | "neutral";
+  htfBias: "bullish" | "bearish" | null;
+  setup: "pullback" | "breakout" | null;
+  signalBarsAgo: number | null;
+  indicators: {
+    emaFast: number;
+    emaMid: number;
+    emaSlow: number;
+    rsi: number;
+    adx: number;
+    diPlus: number;
+    diMinus: number;
+    atr: number;
+  };
+  entry: number;
+  stopLoss: number;
+  tp1: number;
+  tp2: number;
+  takeProfit: number;
+  riskReward: number;
+  riskPercent: number;
+  checklist: StrategyChecklistItem[];
+  generatedAt: string;
+}
+
+export type StrategyAnalysisResponse =
+  | EmaSmcAnalysisResponse
+  | LuxSmcAnalysisResponse
+  | FqAnalysisResponse;

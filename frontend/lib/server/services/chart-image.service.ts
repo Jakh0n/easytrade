@@ -1,4 +1,5 @@
-import { createCanvas } from "canvas";
+import path from "node:path";
+import { createCanvas, registerFont } from "canvas";
 import type { Candle } from "../types/index";
 
 /**
@@ -39,6 +40,23 @@ export interface SignalChartInput {
   formatPrice: (p: number) => string;
 }
 
+/**
+ * Serverless (Vercel) muhitida tizim shriftlari yo'q — yozuvlar chiqmay qoladi.
+ * Shrift loyiha ichida (next.config.ts → outputFileTracingIncludes).
+ */
+const FONT_FAMILY = "ChartSans";
+const FONT = `${FONT_FAMILY}, sans-serif`;
+let fontRegistered = false;
+function ensureFont(): void {
+  if (fontRegistered) return;
+  fontRegistered = true;
+  try {
+    registerFont(path.join(process.cwd(), "lib/server/assets/fonts/Geist-Regular.ttf"), { family: FONT_FAMILY });
+  } catch (error) {
+    console.error("Grafik shrifti yuklanmadi:", error instanceof Error ? error.message : error);
+  }
+}
+
 const W = 1000;
 const H = 560;
 const PAD = { top: 64, right: 92, bottom: 30, left: 16 };
@@ -65,6 +83,7 @@ export const CHART_COLORS = {
 
 export function renderSignalChart(input: SignalChartInput): Buffer {
   const { candles } = input;
+  ensureFont();
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = C.bg;
@@ -98,7 +117,7 @@ export function renderSignalChart(input: SignalChartInput): Buffer {
   const x = (i: number) => PAD.left + step * i + step / 2;
 
   // Grid + narx o'qi
-  ctx.font = "12px sans-serif";
+  ctx.font = `12px ${FONT}`;
   ctx.textBaseline = "middle";
   for (let k = 0; k <= 5; k++) {
     const p = min + ((max - min) * k) / 5;
@@ -184,9 +203,9 @@ export function renderSignalChart(input: SignalChartInput): Buffer {
     ctx.fillStyle = color;
     ctx.fillRect(W - PAD.right + 2, yy - 10, PAD.right - 4, 20);
     ctx.fillStyle = "#0b0d10";
-    ctx.font = "bold 12px sans-serif";
+    ctx.font = `bold 12px ${FONT}`;
     ctx.fillText(input.formatPrice(price), W - PAD.right + 8, yy);
-    ctx.font = "bold 12px sans-serif";
+    ctx.font = `bold 12px ${FONT}`;
     const tw = ctx.measureText(label).width;
     ctx.fillStyle = C.bg;
     const labelX = input.position ? zoneEnd - 8 : W - PAD.right - 8;
@@ -220,7 +239,7 @@ export function renderSignalChart(input: SignalChartInput): Buffer {
     ctx.closePath();
     ctx.fill();
     if (input.marker) {
-      ctx.font = "bold 13px sans-serif";
+      ctx.font = `bold 13px ${FONT}`;
       ctx.textAlign = "center";
       ctx.textBaseline = long ? "top" : "bottom";
       const tw = ctx.measureText(input.marker).width;
@@ -251,7 +270,7 @@ export function renderSignalChart(input: SignalChartInput): Buffer {
     };
     // O'ng chetga tekislanadi — chap chetdagi kirish belgisi bilan to'qnashmasin.
     const right = zoneEnd - 6;
-    ctx.font = "bold 12px sans-serif";
+    ctx.font = `bold 12px ${FONT}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     tag(`Stop −1R  ${pct(stopLoss)}`, (y(entry) + y(stopLoss)) / 2);
@@ -266,16 +285,16 @@ export function renderSignalChart(input: SignalChartInput): Buffer {
   ctx.textBaseline = "alphabetic";
   ctx.textAlign = "left";
   ctx.fillStyle = input.side === "long" ? C.up : C.down;
-  ctx.font = "bold 22px sans-serif";
+  ctx.font = `bold 22px ${FONT}`;
   ctx.fillText(input.title, PAD.left + 4, 32);
   if (input.subtitle) {
     ctx.fillStyle = C.muted;
-    ctx.font = "13px sans-serif";
+    ctx.font = `13px ${FONT}`;
     ctx.fillText(input.subtitle, PAD.left + 4, 52);
   }
 
   // Chiziqlar izohi (o'ng yuqori burchak)
-  ctx.font = "12px sans-serif";
+  ctx.font = `12px ${FONT}`;
   ctx.textAlign = "right";
   let lx = W - PAD.right - 8;
   for (const ln of [...(input.lines ?? [])].reverse()) {

@@ -227,6 +227,12 @@ export interface EngineProviderStatus {
   note: string | null;
 }
 
+export interface EnginePositioningMetric {
+  value: number;
+  pct: number;
+  extreme: "high" | "low" | null;
+}
+
 export interface EngineWall {
   side: "bid" | "ask";
   price: number;
@@ -250,6 +256,13 @@ export interface EngineMarketState {
     walls: EngineWall[];
   }[];
   wallEvents: { symbol: string; at: string; side: string; price: number; notionalUsd: number; status: string; livedMin: number | null }[];
+  positioning: {
+    symbol: string;
+    time: number;
+    topPos: EnginePositioningMetric | null;
+    globalAcc: EnginePositioningMetric | null;
+    taker: EnginePositioningMetric | null;
+  }[];
   btcTrigger: { long: boolean; short: boolean; btc4hPct: number; closeVsEma20Pct: number } | null;
   rsWatchlist: EngineRsWatchEntry[];
 }

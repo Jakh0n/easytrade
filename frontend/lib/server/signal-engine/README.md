@@ -257,6 +257,23 @@ recorded from now on. Binance's next-day archive has ±1% depth only, which coul
 | `sweepWallAtr` / `sweepWallPts` | 0.3 / +5 | Liquidity Sweep: the swept level (≈ stop) sits on a wall. |
 | `eventRetentionDays` | 30 | Wall events kept 30 days. |
 
+### A5: positioning (`positioning.ts`, `providers/positioning-live.ts`, `providers.positioning`, `dataFactors.positioning`) — free
+Three Binance ratios for the same watch set as the order book: **global long/short account ratio** (the crowd),
+**top-trader long/short position ratio**, and **taker buy/sell volume ratio**. Each current value (5m) is ranked against
+its last 30 days (2h points, 360 = what the endpoint returns). Top or bottom 10% = extreme. **Backtestable**: the same
+three ratios are in the data.binance.vision daily metrics archive (5m), cached under `.cache/backtest/positioning/`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `providers.positioning.historyTtlMs` / `currentTtlMs` | 2h / 5 min | Cache for the 30-day history and the current point (6 calls per symbol per refresh; Binance allows ~1000 / 5 min). |
+| `windowDays` / `extremePct` / `minHistoryPoints` | 30 / 10 / 100 | Percentile window, extreme band, minimum history (else unknown → no factor). |
+| `contrarianStrategies` / `crowdAgainstPts` | Funding Squeeze, Liquidity Sweep / +6 | Crowd extreme on the **other** side (e.g. crowd very long while we short): contrarian fuel. |
+| `crowdWithPts` | −3 | Any strategy joining a crowd that is extreme on the **same** side. |
+| `momentumStrategies` / `takerWithPts` | breakout types / +3 | Taker flow extreme in the trade direction. |
+
+Stored per signal: `df_ls_global(_pct)`, `df_ls_top(_pct)`, `df_taker_ratio(_pct)`, and the flags `df_crowd_against`,
+`df_crowd_with`, `df_taker_extreme_with`, `df_top_traders_with`. The flags are in the with/without table.
+
 ### shared
 | Key | Default | Meaning |
 |---|---|---|

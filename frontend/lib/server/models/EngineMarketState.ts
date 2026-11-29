@@ -13,6 +13,8 @@ const engineMarketStateSchema = new Schema(
     btcTrigger: { type: Schema.Types.Mixed, default: null },
     /** Data provider health (providers/runtime.ts ProviderStatus[]). */
     providers: { type: Schema.Types.Mixed, default: [] },
+    /** A5 positioning of the watch set (latest run). */
+    positioning: { type: Schema.Types.Mixed, default: [] },
     updatedAt: { type: Date, default: () => new Date() },
   },
   { timestamps: false, minimize: false },

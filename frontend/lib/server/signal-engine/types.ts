@@ -39,6 +39,7 @@ export interface MarketData {
 /** Live-only (or archive-backed) data attached per symbol by the providers layer. */
 export interface ProviderData {
   book?: import("./orderbook").BookAnalysis;
+  positioning?: import("./positioning").Positioning;
 }
 
 /** What a strategy's `evaluate` receives: raw data plus indicators computed once per symbol. */

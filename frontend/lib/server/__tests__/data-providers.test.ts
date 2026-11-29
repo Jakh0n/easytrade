@@ -207,3 +207,45 @@ describe("order book factors", () => {
     expect(r.factors.df_book_imbalance).toBeUndefined();
   });
 });
+
+// ───────────── A5 positioning ─────────────
+import { crowdRelation, summarizePositioning, windowFromSeries, type PositioningPoint } from "../signal-engine/positioning";
+
+const pp = cfg.dataFactors.positioning;
+
+describe("positioning (A5)", () => {
+  const hist: PositioningPoint[] = Array.from({ length: 360 }, (_, i) => ({ time: i * 7_200_000, topPos: 1 + (i % 100) / 100, globalAcc: 1 + (i % 100) / 100, taker: 1 }));
+
+  it("ranks the current value in the 30-day window and flags top/bottom 10%", () => {
+    const high = summarizePositioning(hist, { time: 1, topPos: 1.995, globalAcc: 1.995, taker: 1 }, pp);
+    expect(high.globalAcc!.extreme).toBe("high");
+    expect(crowdRelation(high, "short")).toBe("against");
+    expect(crowdRelation(high, "long")).toBe("with");
+    const mid = summarizePositioning(hist, { time: 1, topPos: 1.5, globalAcc: 1.5, taker: 1 }, pp);
+    expect(mid.globalAcc!.extreme).toBeNull();
+    const low = summarizePositioning(hist, { time: 1, topPos: 1.0, globalAcc: 1.0, taker: null }, pp);
+    expect(low.globalAcc!.extreme).toBe("low");
+    expect(low.taker).toBeNull();
+  });
+
+  it("needs enough history and builds 2h buckets from a 5m series", () => {
+    expect(summarizePositioning(hist.slice(0, 50), { time: 1, topPos: 2, globalAcc: 2, taker: 1 }, pp).globalAcc).toBeNull();
+    const fine: PositioningPoint[] = Array.from({ length: 24 * 12 * 3 }, (_, i) => ({ time: i * 300_000, topPos: 1, globalAcc: 1, taker: 1 }));
+    const { history, current } = windowFromSeries(fine, fine.at(-1)!.time, pp);
+    expect(history.length).toBe(36); // 3 days of 2h buckets
+    expect(current!.time).toBe(fine.at(-1)!.time);
+  });
+
+  it("gives contrarian points to Funding Squeeze and a crowd penalty to everyone", () => {
+    resetIndicatorMemo();
+    const crowdedLong = summarizePositioning(hist, { time: 1, topPos: 1.5, globalAcc: 1.995, taker: 1 }, pp);
+    const d = { ...md(withWindow([])), extra: { positioning: crowdedLong } };
+    const ind = computeIndicators(d, cfg);
+    const shortSqueeze = dataFactors({ ...sig("short"), strategy: "funding_squeeze" }, d, ind, cfg);
+    expect(shortSqueeze.factors.df_crowd_against).toBe(true);
+    expect(shortSqueeze.points).toBe(pp.crowdAgainstPts);
+    const longPullback = dataFactors(sig("long"), d, ind, cfg);
+    expect(longPullback.factors.df_crowd_with).toBe(true);
+    expect(longPullback.points).toBe(pp.crowdWithPts);
+  });
+});

@@ -366,6 +366,12 @@ export const ENGINE_CONFIG = {
      * signal, plus the top `alwaysWatchTop` by volume (for wall history), max `maxSymbols`.
      */
     orderbook: { enabled: true, depthLimit: 1000, maxSymbols: 10, alwaysWatchTop: 4, ttlMs: 50_000 },
+    /**
+     * A5: positioning ratios (Binance /futures/data/*) — free. Same watch set as the order book.
+     * 30-day 2h history is cached `historyTtlMs`, the current 5m point `currentTtlMs`. Binance limits
+     * these endpoints to ~1000 requests / 5 min per IP; 3 per symbol per refresh stays far below.
+     */
+    positioning: { enabled: true, historyTtlMs: 2 * 3_600_000, currentTtlMs: 5 * 60_000 },
   },
 
   /** Confidence points from the new data sources — factors only, never hard filters. */
@@ -423,6 +429,22 @@ export const ENGINE_CONFIG = {
       sweepWallPts: 5,
       /** Wall events (new / eaten / pulled) are kept this many days (Mongo TTL). */
       eventRetentionDays: 30,
+    },
+
+    positioning: {
+      /** Ranking window (days) and extreme band: top / bottom extremePct % of that window. */
+      windowDays: 30,
+      extremePct: 10,
+      /** Fewer history points than this → metric unknown (no factor). 30 days × 12 = 360. */
+      minHistoryPoints: 100,
+      /** Contrarian strategies: + points when the crowd (global account ratio) is extreme on the OTHER side. */
+      contrarianStrategies: ["funding_squeeze", "liquidity_sweep"] as string[],
+      crowdAgainstPts: 6,
+      /** Any strategy: − points when joining a crowd that is extreme on the SAME side. */
+      crowdWithPts: -3,
+      /** Momentum (breakout-type) strategies: + points when taker flow is extreme in the trade direction. */
+      momentumStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump"] as string[],
+      takerWithPts: 3,
     },
   },
 

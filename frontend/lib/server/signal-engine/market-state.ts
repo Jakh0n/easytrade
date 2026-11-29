@@ -2,6 +2,7 @@
 import { EngineBookState, EngineWallEvent, type EngineBookStateDoc, type EngineWallEventDoc } from "../models/EngineBook";
 import { EngineMarketStateModel } from "../models/EngineMarketState";
 import type { ImbalanceAt, Wall } from "./orderbook";
+import type { Positioning } from "./positioning";
 import type { ProviderStatus } from "./providers/runtime";
 import type { BtcTriggerState, MarketContext, RsWatchEntry } from "./types";
 
@@ -23,6 +24,13 @@ export async function loadProviderStatuses(): Promise<ProviderStatus[]> {
 
 export async function saveProviderStatuses(statuses: ProviderStatus[]): Promise<void> {
   await EngineMarketStateModel.updateOne({ key: KEY }, { $set: { providers: statuses } }, { upsert: true });
+}
+
+export type PositioningRecord = Positioning & { symbol: string };
+
+export async function saveMarketPositioning(list: PositioningRecord[]): Promise<void> {
+  if (!list.length) return;
+  await EngineMarketStateModel.updateOne({ key: KEY }, { $set: { positioning: list } }, { upsert: true });
 }
 
 export interface BookStateRecord {
@@ -50,6 +58,7 @@ export interface MarketStateResponse {
   providers: ProviderStatus[];
   books: BookStateRecord[];
   wallEvents: WallEventRecord[];
+  positioning: PositioningRecord[];
   btcTrigger: BtcTriggerState | null;
   rsWatchlist: RsWatchEntry[];
 }
@@ -67,6 +76,7 @@ export async function getMarketState(): Promise<MarketStateResponse> {
   return {
     updatedAt: doc?.updatedAt ? doc.updatedAt.toISOString() : null,
     providers: (doc?.providers as ProviderStatus[] | undefined) ?? [],
+    positioning: ((doc?.positioning as PositioningRecord[] | undefined) ?? []).filter((x) => now - x.time < 30 * 60_000),
     books: books.map((b) => ({
       symbol: b.symbol,
       time: b.time.toISOString(),

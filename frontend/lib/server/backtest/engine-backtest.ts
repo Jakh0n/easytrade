@@ -10,6 +10,7 @@ import type { EngineConfig } from "../signal-engine/config";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "../signal-engine/lifecycle";
 import { buildMarketContext } from "../signal-engine/context";
 import { decide, evaluateSymbol } from "../signal-engine/pipeline";
+import { summarizePositioning, windowFromSeries, type PositioningPoint } from "../signal-engine/positioning";
 import type { TradeRow } from "../signal-engine/stats";
 import type { BookEntry, Decision, MarketData, OiPoint } from "../signal-engine/types";
 import { activeEntries, applyRisk } from "../signal-engine/risk/manager";
@@ -66,7 +67,26 @@ export function snapshotAt(h: SymbolHistory, btc1hAll: Candle[], t: number, cfg:
     funding: fEnd > 0 ? h.funding[fEnd - 1]!.rate : null,
     volume24hUsd: quoteVolume24h(c1h),
     btc1h: closedAt(btc1hAll, t, H["1h"]),
+    extra: h.positioning ? positioningAt(h.positioning, t, cfg) : undefined,
   };
+}
+
+/** A5 from the metrics archive, as the live provider would have seen it at t (points with time < t). */
+const bucketMemo = new WeakMap<PositioningPoint[], PositioningPoint[]>();
+
+function positioningAt(series: PositioningPoint[], t: number, cfg: EngineConfig): MarketData["extra"] {
+  const p = cfg.dataFactors.positioning;
+  // 2h-spaced series built once per symbol (same spacing as the live 30-day history).
+  let buckets = bucketMemo.get(series);
+  if (!buckets) {
+    buckets = windowFromSeries(series, Infinity, { ...p, windowDays: Infinity }).history;
+    bucketMemo.set(series, buckets);
+  }
+  const end = lowerBound(series, t, (x) => x.time);
+  const current = end > 0 ? series[end - 1]! : null;
+  if (!current) return undefined;
+  const history = buckets.slice(lowerBound(buckets, t - p.windowDays * 86_400_000, (x) => x.time), lowerBound(buckets, t, (x) => x.time));
+  return { positioning: summarizePositioning(history, current, p) };
 }
 
 export interface BacktestSignal extends TradeRow {

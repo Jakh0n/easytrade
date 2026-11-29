@@ -43,7 +43,7 @@ async function main(): Promise<void> {
   const histories: SymbolHistory[] = [];
   for (const s of symbols) {
     try {
-      histories.push(await loadSymbolHistory(s, start, end, warmupMs));
+      histories.push(await loadSymbolHistory(s, start, end, warmupMs, { withPositioning: true }));
     } catch (e) {
       console.log(`  ${s} skipped (${e instanceof Error ? e.message : String(e)})`);
     }

@@ -21,8 +21,10 @@ import { ENGINE_CONFIG, type EngineConfig, type StrategyName } from "./config";
 import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
 import { buildMarketContext } from "./context";
-import { loadProviderStatuses, saveMarketState, saveProviderStatuses } from "./market-state";
+import { loadProviderStatuses, saveMarketPositioning, saveMarketState, saveProviderStatuses } from "./market-state";
+import type { Positioning } from "./positioning";
 import { loadBooks, pickBookSymbols } from "./providers/orderbook-live";
+import { loadPositioning } from "./providers/positioning-live";
 import { ProviderRun } from "./providers/runtime";
 import { decide, evaluateSymbol } from "./pipeline";
 import { runRiskLive, type LiveRiskResult } from "./risk/live";
@@ -419,17 +421,27 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
   if (!ctx.btc15m.length) errors.push("context: BTCUSDT missing from universe — cross-symbol strategies silent");
   const evals = data.map((d) => evaluateSymbol(d, cfg, ctx));
 
-  // A1 order book: second pass for the watch set (fresh signals first). A missing book = no book factors.
+  // A1 order book + A5 positioning: second pass for the watch set (fresh signals first).
+  // Missing data = those factors are skipped for that symbol.
+  let marketPositioning: (Positioning & { symbol: string })[] = [];
   try {
     const activeSymbols = (await EngineSignal.distinct("symbol", { sent: true, status: { $in: ["pending", "open", "tp1"] } })) as string[];
     const watch = pickBookSymbols(evals.filter((e) => e.signals.length).map((e) => e.symbol), activeSymbols, data.map((d) => d.symbol), cfg);
-    const books = await loadBooks(providers, watch, data, cfg, now, errors);
+    const [books, positioning] = await Promise.all([
+      loadBooks(providers, watch, data, cfg, now, errors),
+      loadPositioning(providers, watch, cfg).catch((e: unknown) => {
+        errors.push(`positioning: ${e instanceof Error ? e.message : String(e)}`);
+        return new Map<string, Positioning>();
+      }),
+    ]);
     for (let i = 0; i < data.length; i++) {
       const book = books.get(data[i]!.symbol);
-      if (!book) continue;
-      data[i] = { ...data[i]!, extra: { ...data[i]!.extra, book } };
+      const pos = positioning.get(data[i]!.symbol);
+      if (!book && !pos) continue;
+      data[i] = { ...data[i]!, extra: { ...data[i]!.extra, ...(book ? { book } : {}), ...(pos ? { positioning: pos } : {}) } };
       if (evals[i]!.signals.length) evals[i] = evaluateSymbol(data[i]!, cfg, ctx);
     }
+    marketPositioning = [...positioning.entries()].map(([symbol, p]) => ({ symbol, ...p }));
   } catch (error) {
     errors.push(`orderbook: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -458,6 +470,7 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
     return 0;
   });
 
+  await saveMarketPositioning(marketPositioning).catch((e: unknown) => errors.push(`positioning state: ${e instanceof Error ? e.message : String(e)}`));
   await loadProviderStatuses()
     .then((prev) => saveProviderStatuses(providers.statuses(prev)))
     .catch((e: unknown) => errors.push(`provider health: ${e instanceof Error ? e.message : String(e)}`));

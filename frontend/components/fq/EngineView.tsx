@@ -366,6 +366,56 @@ function OrderBookPanel() {
   );
 }
 
+function PosCell({ m }: { m: { value: number; pct: number; extreme: "high" | "low" | null } | null }) {
+  if (!m) return <td className="num px-3 py-2 text-right text-muted-foreground">—</td>;
+  return (
+    <td className="num px-3 py-2 text-right whitespace-nowrap">
+      {m.value.toFixed(2)} <span className="text-xs text-muted-foreground">{m.pct.toFixed(0)}%</span>
+      {m.extreme && (
+        <Tag tone={m.extreme === "high" ? "long" : "short"} className="ml-1.5">
+          {m.extreme === "high" ? "yuqori 10%" : "past 10%"}
+        </Tag>
+      )}
+    </td>
+  );
+}
+
+function PositioningPanel() {
+  const market = useEngineMarket();
+  const list = market.data?.positioning ?? [];
+  if (!list.length) return null;
+  return (
+    <Panel title="Pozitsiyalar (long/short, taker)" bodyClassName="p-0">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Kuzatilayotgan coinlar uchun long/short va taker nisbatlari, 30 kunlik persentil</caption>
+          <thead className="border-b border-border text-xs text-muted-foreground">
+            <tr>
+              <th scope="col" className="px-3 py-2 text-left font-medium">Coin</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Olomon L/S (akkaunt)</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Top treyderlar L/S</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Taker buy/sell</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {list.map((p) => (
+              <tr key={p.symbol} className="hover:bg-muted/40">
+                <td className="px-3 py-2 font-medium">{pairLabel(p.symbol)}</td>
+                <PosCell m={p.globalAcc} />
+                <PosCell m={p.topPos} />
+                <PosCell m={p.taker} />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        % = so&apos;nggi 30 kundagi persentil. Olomon bir tomonda ekstremal bo&apos;lsa — qarama-qarshi (squeeze) setuplarga ball, shu tomonga kirishga minus ball.
+      </p>
+    </Panel>
+  );
+}
+
 function FactorStatsPanel({ data }: { data: EngineStatsResponse }) {
   if (!data.factorStats.length) return null;
   return (
@@ -493,6 +543,7 @@ export function EngineView() {
       <RsWatchlistPanel />
       <ProvidersPanel />
       <OrderBookPanel />
+      <PositioningPanel />
       {data && <FactorStatsPanel data={data} />}
 
       {data && (

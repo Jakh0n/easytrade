@@ -8,6 +8,7 @@ import type { EngineConfig } from "./config";
 import { last, type Indicators } from "./indicators";
 import { absorptionSupports, cvdChangeRatio, deltaDivergence, detectAbsorption, divergenceSupports } from "./orderflow";
 import { wallBetween } from "./orderbook";
+import { crowdRelation, takerExtremeWith, topTradersWith } from "./positioning";
 import { providerEnabled } from "./providers/runtime";
 import { round } from "./strategies/helpers";
 import type { FactorValue, MarketData, Signal } from "./types";
@@ -104,11 +105,43 @@ function orderbookFactors(sig: Signal, data: MarketData, ind: Indicators, cfg: E
   }
 }
 
+function positioningFactors(sig: Signal, data: MarketData, cfg: EngineConfig, out: FactorResult): void {
+  const pos = data.extra?.positioning;
+  if (!pos) return;
+  const p = cfg.dataFactors.positioning;
+  out.factors.df_ls_global = pos.globalAcc ? round(pos.globalAcc.value, 4) : null;
+  out.factors.df_ls_global_pct = pos.globalAcc ? round(pos.globalAcc.pct, 1) : null;
+  out.factors.df_ls_top = pos.topPos ? round(pos.topPos.value, 4) : null;
+  out.factors.df_ls_top_pct = pos.topPos ? round(pos.topPos.pct, 1) : null;
+  out.factors.df_taker_ratio = pos.taker ? round(pos.taker.value, 4) : null;
+  out.factors.df_taker_pct = pos.taker ? round(pos.taker.pct, 1) : null;
+  if (!pos.globalAcc && !pos.topPos && !pos.taker) return;
+  const crowd = crowdRelation(pos, sig.direction);
+  const taker = takerExtremeWith(pos, sig.direction);
+  out.factors.df_crowd_against = crowd === "against";
+  out.factors.df_crowd_with = crowd === "with";
+  out.factors.df_taker_extreme_with = taker;
+  out.factors.df_top_traders_with = topTradersWith(pos, sig.direction);
+  const crowdText = (side: string) => `crowd ${side} (L/S ${pos.globalAcc!.value.toFixed(2)}, ${pos.globalAcc!.pct.toFixed(0)}th pct)`;
+  if (crowd === "against" && p.contrarianStrategies.includes(sig.strategy)) {
+    out.points += p.crowdAgainstPts;
+    out.reasons.push(`Contrarian: ${crowdText(sig.direction === "long" ? "short" : "long")}`);
+  } else if (crowd === "with") {
+    out.points += p.crowdWithPts;
+    out.reasons.push(`⚠ ${crowdText(sig.direction)}`);
+  }
+  if (taker && p.momentumStrategies.includes(sig.strategy)) {
+    out.points += p.takerWithPts;
+    out.reasons.push(`Taker ${sig.direction === "long" ? "buy" : "sell"} flow extreme`);
+  }
+}
+
 export function dataFactors(sig: Signal, data: MarketData, ind: Indicators, cfg: EngineConfig): FactorResult {
   const out: FactorResult = { points: 0, reasons: [], factors: {} };
   const sources: [string, boolean, () => void][] = [
     ["orderflow", providerEnabled(cfg, "orderflow"), () => orderflowFactors(sig, data, ind, cfg, out)],
     ["orderbook", providerEnabled(cfg, "orderbook"), () => orderbookFactors(sig, data, ind, cfg, out)],
+    ["positioning", providerEnabled(cfg, "positioning"), () => positioningFactors(sig, data, cfg, out)],
   ];
   for (const [, enabled, run] of sources) {
     if (!enabled) continue;

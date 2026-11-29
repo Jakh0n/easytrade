@@ -3,7 +3,7 @@ import { EngineSignal, type EngineSignalDoc } from "../models/EngineSignal";
 import { isTelegramConfigured } from "../services/telegram.service";
 import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, type Regime, type StrategyName } from "./config";
 import { liveConfig } from "./settings";
-import { agreementStats, breakdown, type AgreementSummary, type StatsBreakdown, type TradeRow } from "./stats";
+import { agreementStats, breakdown, factorStats, type AgreementSummary, type FactorStat, type StatsBreakdown, type TradeRow } from "./stats";
 
 export function docToRow(doc: EngineSignalDoc): TradeRow {
   return {
@@ -19,6 +19,7 @@ export function docToRow(doc: EngineSignalDoc): TradeRow {
     filledAt: doc.filledAt?.getTime() ?? null,
     tp1At: doc.tp1At?.getTime() ?? null,
     closedAt: doc.closedAt?.getTime() ?? null,
+    features: (doc.features as Record<string, unknown> | undefined) ?? {},
   };
 }
 
@@ -31,6 +32,8 @@ export interface EngineStatsResponse {
   strategies: { id: StrategyName; label: string; enabled: boolean; defaultEnabled: boolean; isNew: boolean; regimes: Regime[] }[];
   /** New strategies: how often an old strategy agreed and how those signals did. */
   agreement: Record<string, AgreementSummary>;
+  /** Signals WITH vs WITHOUT each boolean data factor. */
+  factorStats: FactorStat[];
   telegram: { configured: boolean; enabled: boolean };
 }
 
@@ -53,6 +56,7 @@ export async function getEngineStats(days: number): Promise<EngineStatsResponse>
     days,
     stats: breakdown(rows),
     agreement: agreementStats(rows, (n) => isNewStrategy(cfg, n)),
+    factorStats: factorStats(rows, cfg.factorStats.prefixes, cfg.factorStats.minSignals),
     filtered,
     watches: { total: watches.length, upgraded: watches.filter((d) => d.status === "upgraded").length },
     strategies: (Object.keys(STRATEGY_LABELS) as StrategyName[]).map((id) => ({

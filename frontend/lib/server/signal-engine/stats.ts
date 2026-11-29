@@ -18,6 +18,8 @@ export interface TradeRow {
   filledAt: number | null;
   tp1At: number | null;
   closedAt: number | null;
+  /** Factor values at signal time (for the factor with/without table). */
+  features?: Record<string, unknown>;
 }
 
 export interface StrategySummary {
@@ -136,4 +138,28 @@ export function agreementStats(allRows: TradeRow[], isNew: (s: StrategyName) => 
     };
   }
   return out;
+}
+
+export interface FactorStat {
+  factor: string;
+  with: StrategySummary;
+  without: StrategySummary;
+  /** avg R with − avg R without (null when either side has < minSignals closed trades). */
+  edgeR: number | null;
+}
+
+/**
+ * "Does this data source help?" — for every BOOLEAN feature whose key starts with one of `prefixes`:
+ * performance of ENTRY signals where it was true vs false. Rows without the feature (data missing,
+ * provider off) are left out of both sides.
+ */
+export function factorStats(allRows: TradeRow[], prefixes: string[], minSignals = 10): FactorStat[] {
+  const rows = allRows.filter((r) => r.kind === "entry" && r.features);
+  const keys = new Set<string>();
+  for (const r of rows) for (const [k, v] of Object.entries(r.features!)) if (typeof v === "boolean" && prefixes.some((p) => k.startsWith(p))) keys.add(k);
+  return [...keys].sort().map((factor) => {
+    const yes = summarize(rows.filter((r) => r.features![factor] === true));
+    const no = summarize(rows.filter((r) => r.features![factor] === false));
+    return { factor, with: yes, without: no, edgeR: yes.closed >= minSignals && no.closed >= minSignals ? yes.avgR - no.avgR : null };
+  });
 }

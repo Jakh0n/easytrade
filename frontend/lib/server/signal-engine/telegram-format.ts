@@ -40,7 +40,7 @@ export function formatEntry(g: GroupedSignal): string {
     `TP1: <code>${fmtPrice(p.tp1!)}</code> | TP2: <code>${fmtPrice(p.tp2!)}</code>`,
     `R:R ≈ 1:${rr.toFixed(1)}`,
     `Valid for: ${validMin} min`,
-    `Reasons: ${esc(g.reasons.slice(0, 6).join(", "))}`,
+    `Reasons: ${esc(g.reasons.slice(0, 8).join(", "))}`,
     `<i>${g.regime} · confidence ${g.confidence}</i>`,
   ].join("\n");
 }

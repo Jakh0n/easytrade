@@ -190,6 +190,47 @@ silent and the run result reports it.
 
 Routing: TREND, RANGE and HIGH_VOL. The website `/engine` shows the live watchlist and the BTC trigger state.
 
+## Data providers (Part A)
+
+`providers/registry.ts` lists every source: cost (free/paid), the env var holding its key, and what the backtest can use.
+`providers/runtime.ts` (`ProviderRun`) wraps every call: cache with TTL, retry with exponential backoff, a cooldown after
+HTTP 429/418 (honours Retry-After), and health per run. Health is **ok**, **degraded** (an error, stale data or a cached
+value served) or **down** (N failed runs in a row), plus **disabled**. Calls never throw. A failed or disabled provider
+returns null, and its factor is skipped: no points, no block. Error text has query strings stripped, so keys in URLs never
+reach logs or the DB. Health is saved each run (`EngineMarketState.providers`) and shown on `/engine`.
+
+`data-factors.ts` adds the new sources as **confidence points only** to every strategy's signals. Values are stored as
+`df_*` features on each signal row, and readable reasons go into Telegram ("Reasons: …", now up to 8).
+`npm run backtest:data` runs the engine with these factors off and on, and prints for every boolean `df_*` factor how
+signals did **with vs without** it. The same table is on `/engine` (from live rows).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `providers.retries` / `backoffMs` | 2 / 400 | Retries per call; first delay 400 ms, doubling. |
+| `providers.rateLimitCooldownMs` | 120 000 | After 429/418 the provider is skipped for 2 min (or Retry-After). |
+| `providers.downAfterFailures` | 3 | Failed runs in a row → "down". |
+| `providers.staleMin` | 10 | No fresh data for 10 min → "degraded". |
+| `providers.<id>.enabled` | per source | Turn a source off. Paid sources also need their env key. |
+| `factorStats.prefixes` / `minSignals` | df_, sf_rsi_div, sf_cvd_div / 10 | Which boolean features get a with/without row. Edge is shown only with ≥ 10 closed trades per side. |
+
+### A2: order flow (`orderflow.ts`, `providers.orderflow`, `dataFactors.orderflow`) — free
+Klines carry taker **buy** volume, so delta = buy − (volume − buy) and CVD is its running sum. That is the exact
+aggTrades delta at candle resolution. It needs no WebSocket, costs no extra requests, and history exists (backtestable).
+1m CVD is added with Strategy 11, which monitors symbols close to a zone.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `absTf` / `absWindow` / `absLookback` | 5m / 3 / 48 | Absorption window = last 3 × 5m (15 min). Average from the 48 candles (4h) before it. |
+| `absMult` / `absMaxMoveAtr` | 3 / 0.3 | Aggressive buys (sells) > 3× average, the window's delta on that side, yet price moved < 0.3 ATR(15m) that way. The window range is the zone. Buy absorption = bearish, sell absorption = bullish. |
+| `divLookback` | 20 | Delta divergence (15m): new high (low) vs the last 20 bars without a new CVD high (low). |
+| `cvdTrendBars` | 4 | Stored `df_cvd_trend_15m` = delta of the last 4 bars ÷ their volume (−1…1). No points. |
+| `absorptionAlignedPts` / `absorptionOpposedPts` | +8 / −8 | Absorption on the trade's side / against it. |
+| `divergenceAlignedPts` / `divergenceOpposedPts` | +5 / −5 | Same for delta divergence. |
+
+First backtest (180d × 20 coins): absorption **against** the trade = 72 signals, avgR −0.38, PF 0.47 (vs −0.07
+without), a strong warning. Absorption with the trade: +0.10 R edge (43 trades). Delta divergence "aligned" did
+**worse** (−0.26 R edge, 100 trades), so its +5 is not supported yet.
+
 ### shared
 | Key | Default | Meaning |
 |---|---|---|

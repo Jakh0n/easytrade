@@ -343,6 +343,52 @@ export const ENGINE_CONFIG = {
     vwapPts: 3,
   },
 
+  // ───────────── Data providers (Part A) ─────────────
+  /**
+   * Pluggable data sources. A disabled or failing provider never blocks a signal: its factor is
+   * skipped. API keys come ONLY from environment variables (named in `envKey`).
+   */
+  providers: {
+    /** Retry with exponential backoff: attempts per call and first delay (ms, doubles each retry). */
+    retries: 2,
+    backoffMs: 400,
+    /** After HTTP 429/418 the provider is not called again for this long (ms) unless Retry-After says longer. */
+    rateLimitCooldownMs: 120_000,
+    /** Health: "down" after this many consecutive failed runs; "degraded" = recent error or stale data. */
+    downAfterFailures: 3,
+    /** Data older than this many minutes counts as stale → "degraded". */
+    staleMin: 10,
+    /** A2: CVD / absorption / delta divergence from kline taker volume — free, no extra requests. */
+    orderflow: { enabled: true },
+  },
+
+  /** Confidence points from the new data sources — factors only, never hard filters. */
+  dataFactors: {
+    orderflow: {
+      /** Absorption window: last `absWindow` candles of `absTf` (5m × 3 = 15 min). */
+      absTf: "5m" as "5m" | "15m",
+      absWindow: 3,
+      /** Average aggressive volume is measured over the `absLookback` candles before the window. */
+      absLookback: 48,
+      /** Aggressive buy (sell) volume in the window > absMult × average… */
+      absMult: 3,
+      /** …while price progressed < absMaxMoveAtr × ATR(15m) in that direction = absorption. */
+      absMaxMoveAtr: 0.3,
+      /** Delta divergence on 15m: new high/low vs the previous `divLookback` bars without a new CVD high/low. */
+      divLookback: 20,
+      /** CVD trend = delta of the last `cvdTrendBars` 15m bars ÷ their volume (stored, no points). */
+      cvdTrendBars: 4,
+      /** Points: absorption on the trade's side (e.g. sellers absorbed before a long) / against it. */
+      absorptionAlignedPts: 8,
+      absorptionOpposedPts: -8,
+      divergenceAlignedPts: 5,
+      divergenceOpposedPts: -5,
+    },
+  },
+
+  /** Website/backtest "with vs without" table: boolean feature keys starting with these prefixes. */
+  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div"] as string[], minSignals: 10 },
+
   // ───────────── Confluence ─────────────
   confluence: {
     /** Same symbol + direction within this window are merged into ONE message. */

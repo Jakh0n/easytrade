@@ -256,6 +256,75 @@ function RsWatchlistPanel() {
   );
 }
 
+const HEALTH_TONE: Record<string, "long" | "warn" | "short" | "muted"> = { ok: "long", degraded: "warn", down: "short", disabled: "muted" };
+const HEALTH_LABEL: Record<string, string> = { ok: "OK", degraded: "degraded", down: "down", disabled: "o'chiq" };
+
+function ProvidersPanel() {
+  const market = useEngineMarket();
+  const list = market.data?.providers ?? [];
+  return (
+    <Panel title="Ma'lumot manbalari (providers)" bodyClassName="p-0">
+      {list.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <caption className="sr-only">Ma&apos;lumot manbalarining holati</caption>
+            <thead className="border-b border-border text-xs text-muted-foreground">
+              <tr>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Manba</th>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Holat</th>
+                <th scope="col" className="hidden px-3 py-2 text-left font-medium sm:table-cell">Narx</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">Oxirgi yangilanish</th>
+                <th scope="col" className="hidden px-3 py-2 text-left font-medium lg:table-cell">Izoh / xato</th>
+                <th scope="col" className="hidden px-3 py-2 text-left font-medium xl:table-cell">Backtest</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {list.map((p) => (
+                <tr key={p.id} className="hover:bg-muted/40">
+                  <td className="px-3 py-2 font-medium">{p.label}</td>
+                  <td className="px-3 py-2"><Tag tone={HEALTH_TONE[p.health] ?? "muted"}>{HEALTH_LABEL[p.health] ?? p.health}</Tag></td>
+                  <td className="hidden px-3 py-2 text-xs sm:table-cell">
+                    {p.cost === "free" ? "bepul" : "pullik"}
+                    {p.keyRequired && <span className="text-muted-foreground"> · kalit {p.keyPresent ? "bor" : "yo'q"}</span>}
+                  </td>
+                  <td className="num px-3 py-2 text-right text-xs whitespace-nowrap text-muted-foreground">{p.lastSuccess ? formatDate(new Date(p.lastSuccess).toISOString()) : "—"}</td>
+                  <td className="hidden max-w-xs truncate px-3 py-2 text-xs text-muted-foreground lg:table-cell" title={p.lastError ?? p.note ?? ""}>{p.lastError ?? p.note ?? "—"}</td>
+                  <td className="hidden px-3 py-2 text-xs text-muted-foreground xl:table-cell">{p.backtest}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">Engine hali ishga tushmagan — holat birinchi cron dan keyin chiqadi.</div>
+      )}
+    </Panel>
+  );
+}
+
+function FactorStatsPanel({ data }: { data: EngineStatsResponse }) {
+  if (!data.factorStats.length) return null;
+  return (
+    <Panel title="Faktorlar: bor vs yo'q" bodyClassName="p-0">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Har bir ma&apos;lumot faktori bor va yo&apos;q signallar natijasi</caption>
+          <SummaryHead first="Faktor" extra="Farq (R)" />
+          <tbody className="divide-y divide-border">
+            {data.factorStats.flatMap((f) => [
+              <SummaryRow key={`${f.factor}-y`} name={`${f.factor} · bor`} s={f.with} extra={f.edgeR === null ? "kam" : signed(f.edgeR, 2, "R")} />,
+              <SummaryRow key={`${f.factor}-n`} name={`${f.factor} · yo'q`} s={f.without} extra="" />,
+            ])}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        Farq = o&apos;rtacha R (faktor bor) − o&apos;rtacha R (yo&apos;q). Ikki tomonda kamida 10 ta yopilgan savdo kerak. Musbat = manba foydali.
+      </p>
+    </Panel>
+  );
+}
+
 export function EngineView() {
   const [days, setDays] = useState<"7" | "30" | "90">("30");
   const [showFiltered, setShowFiltered] = useState<"sent" | "all">("sent");
@@ -358,6 +427,8 @@ export function EngineView() {
       {data && <StrategyTogglesPanel data={data} />}
       {data && <AgreementPanel data={data} />}
       <RsWatchlistPanel />
+      <ProvidersPanel />
+      {data && <FactorStatsPanel data={data} />}
 
       {data && (
         <div className="grid gap-5 lg:grid-cols-2">

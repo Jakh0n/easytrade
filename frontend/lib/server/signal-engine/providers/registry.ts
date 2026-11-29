@@ -1,0 +1,30 @@
+/**
+ * Data provider catalogue — what each source is, what it costs, where its key lives and whether
+ * history exists for the backtest. Shown on the website (provider health panel).
+ */
+export type ProviderId = "orderflow";
+
+export interface ProviderInfo {
+  id: ProviderId;
+  label: string;
+  cost: "free" | "paid";
+  /** Environment variable holding the API key (paid providers). Never logged or returned. */
+  envKey: string | null;
+  /** What the backtest can use. */
+  backtest: string;
+}
+
+export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
+  orderflow: {
+    id: "orderflow",
+    label: "Order flow (CVD / absorption)",
+    cost: "free",
+    envKey: null,
+    backtest: "yes — kline taker volume (5m/15m)",
+  },
+};
+
+/** true when the provider needs no key or its key is set (value itself never leaves the server). */
+export function keyPresent(info: ProviderInfo): boolean {
+  return info.envKey === null || Boolean(process.env[info.envKey]);
+}

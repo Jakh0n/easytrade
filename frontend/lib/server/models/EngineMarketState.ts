@@ -11,6 +11,8 @@ const engineMarketStateSchema = new Schema(
     key: { type: String, required: true, unique: true },
     rsWatchlist: { type: Schema.Types.Mixed, default: [] },
     btcTrigger: { type: Schema.Types.Mixed, default: null },
+    /** Data provider health (providers/runtime.ts ProviderStatus[]). */
+    providers: { type: Schema.Types.Mixed, default: [] },
     updatedAt: { type: Date, default: () => new Date() },
   },
   { timestamps: false, minimize: false },

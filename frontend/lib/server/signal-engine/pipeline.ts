@@ -9,6 +9,7 @@
  */
 import { STRATEGY_LABELS, strategyCommon, type EngineConfig, type StrategyName } from "./config";
 import { gradeForGroup, rawKey, type SignalBook } from "./book";
+import { dataFactors } from "./data-factors";
 import { commonFactors, supportingFactors } from "./factors";
 import { computeIndicators, last } from "./indicators";
 import { detectRegime, strategiesFor, type RegimeInfo } from "./regime";
@@ -53,11 +54,12 @@ export function evaluateSymbol(data: MarketData, cfg: EngineConfig, ctx?: Market
     if (!sig) continue;
     if (regime.regime === "HIGH_VOL") sig = widenStops(sig, cfg.highVolStopMult);
     const support = supportingFactors(sig, data, ind, cfg);
+    const extra = dataFactors(sig, data, ind, cfg);
     signals.push({
       ...sig,
-      confidence: Math.min(100, sig.confidence + support.points),
-      reasons: [...sig.reasons, ...support.reasons],
-      factors: { ...sig.factors, ...support.factors },
+      confidence: Math.max(0, Math.min(100, sig.confidence + support.points + extra.points)),
+      reasons: [...sig.reasons, ...support.reasons, ...extra.reasons],
+      factors: { ...sig.factors, ...support.factors, ...extra.factors },
     });
   }
 

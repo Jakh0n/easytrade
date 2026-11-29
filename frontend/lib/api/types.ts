@@ -66,6 +66,7 @@ export interface EngineStatsResponse {
     regimes: ("TREND" | "RANGE" | "HIGH_VOL")[];
   }[];
   agreement: Record<string, EngineAgreementSummary>;
+  factorStats: { factor: string; with: EngineStrategySummary; without: EngineStrategySummary; edgeR: number | null }[];
   telegram: { configured: boolean; enabled: boolean };
 }
 
@@ -211,8 +212,24 @@ export interface EngineRsWatchEntry {
   eligible: boolean;
 }
 
+export interface EngineProviderStatus {
+  id: string;
+  label: string;
+  cost: "free" | "paid";
+  keyRequired: boolean;
+  keyPresent: boolean;
+  backtest: string;
+  health: "ok" | "degraded" | "down" | "disabled";
+  lastSuccess: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  consecutiveFailures: number;
+  note: string | null;
+}
+
 export interface EngineMarketState {
   updatedAt: string | null;
+  providers: EngineProviderStatus[];
   btcTrigger: { long: boolean; short: boolean; btc4hPct: number; closeVsEma20Pct: number } | null;
   rsWatchlist: EngineRsWatchEntry[];
 }

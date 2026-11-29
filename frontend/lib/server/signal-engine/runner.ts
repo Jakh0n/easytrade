@@ -21,7 +21,8 @@ import { ENGINE_CONFIG, type EngineConfig, type StrategyName } from "./config";
 import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
 import { buildMarketContext } from "./context";
-import { saveMarketState } from "./market-state";
+import { loadProviderStatuses, saveMarketState, saveProviderStatuses } from "./market-state";
+import { ProviderRun } from "./providers/runtime";
 import { decide, evaluateSymbol } from "./pipeline";
 import { runRiskLive, type LiveRiskResult } from "./risk/live";
 import { liveConfig } from "./settings";
@@ -409,6 +410,10 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
   const { data, errors: dataErrors } = await loadLiveMarketData(universe, cfg, now);
   errors.push(...dataErrors);
 
+  const providers = new ProviderRun(cfg, now);
+  // A2 order flow is derived from kline taker volume: healthy when (almost) every symbol has it.
+  const withTaker = data.filter((d) => d.c15m.at(-1)?.takerBuyVolume !== undefined).length;
+  providers.report("orderflow", data.length > 0 && withTaker >= data.length * 0.9, `${withTaker}/${data.length} symbols with taker volume`);
   const ctx = buildMarketContext(data, cfg, now);
   if (!ctx.btc15m.length) errors.push("context: BTCUSDT missing from universe — cross-symbol strategies silent");
   const evals = data.map((d) => evaluateSymbol(d, cfg, ctx));
@@ -436,6 +441,10 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
     errors.push(`shadow: ${e instanceof Error ? e.message : String(e)}`);
     return 0;
   });
+
+  await loadProviderStatuses()
+    .then((prev) => saveProviderStatuses(providers.statuses(prev)))
+    .catch((e: unknown) => errors.push(`provider health: ${e instanceof Error ? e.message : String(e)}`));
 
   const regimes: Record<string, number> = {};
   for (const ev of evals) regimes[ev.regime.regime] = (regimes[ev.regime.regime] ?? 0) + 1;

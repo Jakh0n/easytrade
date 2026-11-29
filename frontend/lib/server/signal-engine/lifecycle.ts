@@ -9,6 +9,10 @@
  * After TP1: `tp1ClosePct` of the position is closed, the stop moves to entry (+beOffsetR),
  * then trails at (best extreme since TP1) ∓ trailAtrMult × ATR(15m), only in the profit direction.
  * Results are for the WHOLE position: pct × TP1 R + (1 − pct) × exit R.
+ * 1R = PLANNED risk: |limit price − stop| (the zone edge the limit order sits at). For a normal fill
+ * that equals the fill-based risk. A candle that opens through the zone fills at the open (better
+ * price) but keeps the planned R unit, so a fill right next to the stop cannot turn fees or a stop
+ * into −100R (it loses at most −1R; the costs are also measured against the planned risk).
  *
  * Conservative intrabar rules: when SL and TP are both inside one candle, SL wins; the trailing
  * stop is checked with the level known BEFORE the candle, then moved using that candle's extreme.
@@ -72,6 +76,13 @@ export function initialState(plan: TradePlan): TradeState {
   };
 }
 
+/** 1R in price: distance from the limit price (long: zone high, short: zone low) to the stop. */
+export function plannedRisk(plan: Pick<TradePlan, "direction" | "entryZoneLow" | "entryZoneHigh" | "stopLoss">): number {
+  const s = plan.direction === "long" ? 1 : -1;
+  const limit = s === 1 ? plan.entryZoneHigh : plan.entryZoneLow;
+  return s * (limit - plan.stopLoss);
+}
+
 export const isFinal = (s: TradeStatus) => !["pending", "open", "tp1"].includes(s);
 
 /**
@@ -115,8 +126,8 @@ export function advanceLifecycle(
         state.fillPrice = s === 1 ? Math.min(limit, c.open) : Math.max(limit, c.open);
         state.filledAt = c.openTime;
         state.status = "open";
-        const risk = s * (state.fillPrice - plan.stopLoss);
-        state.costR = risk > 0 ? ((cfg.backtest.roundTripCostPct / 100) * state.fillPrice) / risk : null;
+        const planned = plannedRisk(plan);
+        state.costR = planned > 0 ? ((cfg.backtest.roundTripCostPct / 100) * state.fillPrice) / planned : null;
         events.push("filled");
       } else {
         const inv = plan.invalidation;
@@ -135,8 +146,9 @@ export function advanceLifecycle(
     }
 
     const fill = state.fillPrice!;
-    const risk = s * (fill - plan.stopLoss);
-    if (!(risk > 0)) {
+    const risk = plannedRisk(plan);
+    // Filled at/beyond the stop (gap through the whole zone and the stop): conservative −1R.
+    if (!(risk > 0) || !(s * (fill - plan.stopLoss) > 0)) {
       close("sl", c.closeTime, -1);
       break;
     }
@@ -160,7 +172,7 @@ export function advanceLifecycle(
 
     if (state.status === "open") {
       if (s * (adverse - plan.stopLoss) <= 0) {
-        close("sl", c.closeTime, -1);
+        close("sl", c.closeTime, r(plan.stopLoss)); // −1R for a fill at the limit; less after a better (gapped) fill
         break;
       }
       if (s * (favorable - plan.tp1) >= 0) {

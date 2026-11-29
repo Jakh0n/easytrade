@@ -1,5 +1,5 @@
 import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, type EngineConfig, type StrategyName } from "./config";
-import type { LifecycleEvent, TradePlan, TradeState } from "./lifecycle";
+import { plannedRisk, type LifecycleEvent, type TradePlan, type TradeState } from "./lifecycle";
 import { rewardRisk } from "./pipeline";
 import type { GroupedSignal } from "./types";
 
@@ -77,12 +77,12 @@ export interface UpdateContext {
 
 const fmtR = (r: number) => `${r >= 0 ? "+" : "−"}${Math.abs(r).toFixed(2)} R`;
 
-/** R of the TP1 level for the full position, relative to the actual fill. */
+/** R of the TP1 level from the actual fill, in planned-risk units (same as the lifecycle). */
 function tp1R(ctx: UpdateContext): number | null {
   const fill = ctx.state.fillPrice;
   if (fill === null) return null;
   const s = ctx.direction === "long" ? 1 : -1;
-  const risk = s * (fill - ctx.plan.stopLoss);
+  const risk = plannedRisk(ctx.plan);
   return risk > 0 ? (s * (ctx.plan.tp1 - fill)) / risk : null;
 }
 
@@ -109,7 +109,7 @@ export function formatUpdate(event: LifecycleEvent, ctx: UpdateContext): string 
       text = `⚖️ <b>Closed at breakeven</b> (${r !== null ? fmtR(r) : ""} from TP1 part)`;
       break;
     case "sl":
-      text = "❌ <b>Stop loss</b> (−1 R)";
+      text = `❌ <b>Stop loss</b> (${r !== null ? fmtR(r) : "−1 R"})`;
       break;
     case "expired":
       text = "⌛ <b>Expired</b>, not filled";

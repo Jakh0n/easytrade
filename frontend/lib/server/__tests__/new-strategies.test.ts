@@ -276,3 +276,28 @@ describe("relative strength strategy", () => {
     expect(relativeStrength.evaluate("TESTUSDT", base)).toBeNull();
   });
 });
+
+// ───────────── lifecycle: planned-risk R ─────────────
+import { advanceLifecycle, initialState, netR, type TradePlan } from "../signal-engine/lifecycle";
+
+describe("lifecycle R uses the planned risk", () => {
+  const M5 = 300_000;
+  const plan: TradePlan = { direction: "long", entryZoneLow: 99, entryZoneHigh: 100, stopLoss: 98, tp1: 102, tp2: 104, createdAt: T0, expiresAt: T0 + H1, invalidation: null, atr15m: 1 };
+  const k = (i: number, o: number, h: number, l: number, c: number) => bar(i, o, h, l, c, 100, M5);
+
+  it("a normal fill at the limit still loses exactly −1R at the stop", () => {
+    const { state } = advanceLifecycle(plan, initialState(plan), [k(0, 100.5, 100.6, 99.8, 99.9), k(1, 99.9, 100, 97.5, 97.8)], [], cfg);
+    expect(state.fillPrice).toBe(100);
+    expect(state.resultR).toBeCloseTo(-1, 9);
+    expect(state.costR).toBeCloseTo((cfg.backtest.roundTripCostPct / 100) * 100 / 2, 9);
+  });
+
+  it("a gapped fill right next to the stop can no longer blow up to −100R", () => {
+    // Opens at 98.01 (through the whole zone), then hits the stop.
+    const { state } = advanceLifecycle(plan, initialState(plan), [k(0, 98.01, 98.2, 97.5, 97.7)], [], cfg);
+    expect(state.fillPrice).toBe(98.01);
+    expect(state.status).toBe("sl");
+    expect(state.resultR!).toBeGreaterThan(-0.01);
+    expect(netR(state)!).toBeGreaterThan(-0.1);
+  });
+});

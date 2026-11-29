@@ -1,0 +1,196 @@
+import { SignalBook, gradeForGroup } from "../signal-engine/book";
+import { ENGINE_CONFIG, type EngineConfig } from "../signal-engine/config";
+import { computeIndicators, resetIndicatorMemo } from "../signal-engine/indicators";
+import { decide, type SymbolEvaluation } from "../signal-engine/pipeline";
+import { isEuDst, isUsDst, sessionBreakout, sessionTimes } from "../signal-engine/strategies/session-breakout";
+import { applyStrategyToggles } from "../signal-engine/strategy-toggles";
+import { strategyList } from "../signal-engine/telegram-format";
+import type { MarketData, Signal, StrategyInput } from "../signal-engine/types";
+import type { Candle } from "../types/index";
+
+const M15 = 900_000;
+const H1 = 3_600_000;
+const T0 = Date.UTC(2026, 5, 1); // Monday 00:00 UTC
+const cfg: EngineConfig = ENGINE_CONFIG;
+
+function bar(i: number, o: number, h: number, l: number, c: number, v = 100, step = M15): Candle {
+  const openTime = T0 + i * step;
+  return { openTime, closeTime: openTime + step - 1, open: o, high: h, low: l, close: c, volume: v, takerBuyVolume: v / 2 };
+}
+
+function flat(n: number, price: number, step: number, wiggle: number, start: number): Candle[] {
+  return Array.from({ length: n }, (_, k) => {
+    const c = price + ((start + k) % 2 ? wiggle : -wiggle);
+    return bar(start + k, price, Math.max(price, c) + wiggle * 0.2, Math.min(price, c) - wiggle * 0.2, c, 100, step);
+  });
+}
+
+function data(c15m: Candle[]): MarketData {
+  return {
+    symbol: "TESTUSDT",
+    now: c15m.at(-1)!.closeTime + 1,
+    price: c15m.at(-1)!.close,
+    c4h: flat(260, 100, 4 * H1, 0.6, -260),
+    c1h: flat(260, 100, H1, 0.6, -260),
+    c15m,
+    c5m: [],
+    oi: [],
+    funding: 0,
+    volume24hUsd: 50_000_000,
+    btc1h: flat(260, 50_000, H1, 10, -260),
+  };
+}
+
+const input = (d: MarketData): StrategyInput => ({ data: d, ind: computeIndicators(d, cfg), regime: "RANGE", cfg });
+
+/** Previous day + Asia session (00:00–07:00, range ≈ 99.4–100.6) + `after` bars from 07:00. */
+function day(after: { o: number; h: number; l: number; c: number; v?: number }[], startHour = 7): Candle[] {
+  const pre = flat(96, 100, M15, 0.5, -96);
+  const asia = flat(28, 100, M15, 0.5, 0);
+  const gapBars = (startHour - 7) * 4;
+  const gap = gapBars ? flat(gapBars, 100, M15, 0.5, 28) : [];
+  const post = after.map((x, k) => bar(28 + gapBars + k, x.o, x.h, x.l, x.c, x.v ?? 100));
+  return [...pre, ...asia, ...gap, ...post];
+}
+
+describe("session breakout", () => {
+  beforeEach(() => resetIndicatorMemo());
+
+  it("signals a London breakout of the Asia high after 2 closes outside", () => {
+    const c = day([
+      { o: 100.4, h: 102, l: 100.3, c: 101.8, v: 400 },
+      { o: 101.8, h: 102.1, l: 101.3, c: 101.6 },
+      { o: 101.6, h: 102.2, l: 101.4, c: 101.9 },
+    ]);
+    const sig = sessionBreakout.evaluate("TESTUSDT", input(data(c)));
+    expect(sig).not.toBeNull();
+    expect(sig!.direction).toBe("long");
+    const asiaHigh = sig!.factors.sb_asia_high as number;
+    expect((sig!.entryZoneLow + sig!.entryZoneHigh) / 2).toBeCloseTo(asiaHigh, 6);
+    expect(sig!.stopLoss!).toBeLessThan(sig!.entryZoneLow);
+    expect(sig!.tp2!).toBeCloseTo(asiaHigh + (asiaHigh - (sig!.factors.sb_asia_low as number)), 6);
+    expect(sig!.factors.sb_session).toBe("London");
+    expect(sig!.expiresAt - sig!.triggerTime).toBe(cfg.strategies.session_breakout.validMin * 60_000);
+  });
+
+  it("treats a close back inside within 2 candles as a sweep (no signal)", () => {
+    const c = day([
+      { o: 100.4, h: 102, l: 100.3, c: 101.8, v: 400 },
+      { o: 101.8, h: 101.9, l: 100.2, c: 100.4 },
+      { o: 100.4, h: 101.9, l: 100.3, c: 101.7 },
+    ]);
+    expect(sessionBreakout.evaluate("TESTUSDT", input(data(c)))).toBeNull();
+  });
+
+  it("needs breakout volume", () => {
+    const c = day([
+      { o: 100.4, h: 102, l: 100.3, c: 101.8, v: 150 },
+      { o: 101.8, h: 102.1, l: 101.3, c: 101.6 },
+      { o: 101.6, h: 102.2, l: 101.4, c: 101.9 },
+    ]);
+    expect(sessionBreakout.evaluate("TESTUSDT", input(data(c)))).toBeNull();
+  });
+
+  it("ignores breakouts outside the London / NY windows", () => {
+    const c = day(
+      [
+        { o: 100.4, h: 102, l: 100.3, c: 101.8, v: 400 },
+        { o: 101.8, h: 102.1, l: 101.3, c: 101.6 },
+        { o: 101.6, h: 102.2, l: 101.4, c: 101.9 },
+      ],
+      10,
+    );
+    expect(sessionBreakout.evaluate("TESTUSDT", input(data(c)))).toBeNull();
+  });
+
+  it("mirrors for shorts below the Asia low", () => {
+    const c = day([
+      { o: 99.6, h: 99.7, l: 98, c: 98.2, v: 400 },
+      { o: 98.2, h: 98.7, l: 97.9, c: 98.4 },
+      { o: 98.4, h: 98.6, l: 97.8, c: 98.1 },
+    ]);
+    const sig = sessionBreakout.evaluate("TESTUSDT", input(data(c)));
+    expect(sig?.direction).toBe("short");
+    expect(sig!.stopLoss!).toBeGreaterThan(sig!.entryZoneHigh);
+  });
+
+  it("knows EU / US daylight saving and shifts windows only when dstAdjust is on", () => {
+    expect(isEuDst(Date.UTC(2026, 6, 1))).toBe(true);
+    expect(isEuDst(Date.UTC(2026, 11, 1))).toBe(false);
+    expect(isUsDst(Date.UTC(2026, 2, 20))).toBe(true); // US DST starts 2nd Sunday of March, EU later
+    expect(isEuDst(Date.UTC(2026, 2, 20))).toBe(false);
+    const p = cfg.strategies.session_breakout;
+    const winter = Date.UTC(2026, 11, 1, 12);
+    expect(sessionTimes(winter, p).windows[0]!.start).toBe(Date.UTC(2026, 11, 1, 7));
+    const adj = sessionTimes(winter, { ...p, dstAdjust: true });
+    expect(adj.windows[0]!.start).toBe(Date.UTC(2026, 11, 1, 8));
+    expect(adj.windows[1]!.start).toBe(Date.UTC(2026, 11, 1, 14));
+    expect(sessionTimes(Date.UTC(2026, 6, 1, 12), { ...p, dstAdjust: true }).windows[0]!.start).toBe(Date.UTC(2026, 6, 1, 7));
+  });
+});
+
+describe("new-strategy rules", () => {
+  it("caps a signal from only new strategies at grade C", () => {
+    expect(gradeForGroup(["session_breakout"], cfg)).toBe("C");
+    expect(gradeForGroup(["session_breakout", "trend_pullback"], cfg)).toBe("B");
+    const off = { ...cfg, newStrategies: { ...cfg.newStrategies, capOnlyNewAtC: false } };
+    expect(gradeForGroup(["session_breakout"], off)).toBe("C"); // 1 strategy is C anyway
+  });
+
+  it("tags new strategies in Telegram", () => {
+    expect(strategyList(["trend_pullback", "session_breakout"])).toBe("Trend Pullback + 🆕 Session Breakout");
+  });
+
+  it("allows max 1 session signal per symbol per UTC day", () => {
+    const now = T0 + 14 * H1;
+    const sig: Signal = {
+      symbol: "TESTUSDT",
+      direction: "long",
+      strategy: "session_breakout",
+      kind: "entry",
+      entryZoneLow: 99.8,
+      entryZoneHigh: 100.2,
+      stopLoss: 99,
+      tp1: 101,
+      tp2: 103,
+      confidence: 60,
+      triggerTime: now - 1,
+      expiresAt: now + H1,
+      invalidation: null,
+      reasons: [],
+      factors: {},
+    };
+    const ev: SymbolEvaluation = {
+      symbol: "TESTUSDT",
+      now,
+      price: 100,
+      atr15m: 0.5,
+      regime: { regime: "RANGE", adx: 15, atrRatio: 1, trendDir: 0 },
+      ran: ["session_breakout"],
+      signals: [sig],
+      common: {},
+      errors: [],
+    };
+    const fresh = new SignalBook(cfg);
+    expect(decide([ev], fresh, now, cfg).map((d) => d.status)).toEqual(["send"]);
+
+    const used = new SignalBook(cfg);
+    used.entries.push({ id: "1", symbol: "TESTUSDT", direction: "short", kind: "entry", strategies: ["session_breakout"], grade: "C", createdAt: T0 + 8 * H1, expiresAt: T0 + 9 * H1, status: "sl" });
+    expect(decide([ev], used, now, cfg)).toEqual([]);
+
+    const yesterday = new SignalBook(cfg);
+    yesterday.entries.push({ id: "1", symbol: "TESTUSDT", direction: "short", kind: "entry", strategies: ["session_breakout"], grade: "C", createdAt: T0 - 2 * H1, expiresAt: T0 - H1, status: "sl" });
+    expect(decide([ev], yesterday, now, cfg).map((d) => d.status)).toEqual(["send"]);
+  });
+});
+
+describe("website strategy toggles", () => {
+  it("overrides enabled flags without touching the base config", () => {
+    const next = applyStrategyToggles(cfg, { session_breakout: false, trend_pullback: false, bogus: false, pre_pump: "no" });
+    expect(next.strategies.session_breakout.enabled).toBe(false);
+    expect(next.strategies.trend_pullback.enabled).toBe(false);
+    expect(next.strategies.pre_pump.enabled).toBe(true);
+    expect(cfg.strategies.session_breakout.enabled).toBe(true);
+    expect(applyStrategyToggles(cfg, {})).toBe(cfg);
+  });
+});

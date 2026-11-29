@@ -1,8 +1,9 @@
 import { env } from "../config/env";
 import { EngineSignal, type EngineSignalDoc } from "../models/EngineSignal";
 import { isTelegramConfigured } from "../services/telegram.service";
-import { ENGINE_CONFIG, STRATEGY_LABELS, type StrategyName } from "./config";
-import { breakdown, type StatsBreakdown, type TradeRow } from "./stats";
+import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, type Regime, type StrategyName } from "./config";
+import { liveConfig } from "./settings";
+import { agreementStats, breakdown, type AgreementSummary, type StatsBreakdown, type TradeRow } from "./stats";
 
 export function docToRow(doc: EngineSignalDoc): TradeRow {
   return {
@@ -27,7 +28,9 @@ export interface EngineStatsResponse {
   /** Non-sent decisions per primary strategy: how often anti-late / R:R / conflicts / cap filtered. */
   filtered: Record<string, Record<string, number>>;
   watches: { total: number; upgraded: number };
-  strategies: { id: StrategyName; label: string; enabled: boolean }[];
+  strategies: { id: StrategyName; label: string; enabled: boolean; defaultEnabled: boolean; isNew: boolean; regimes: Regime[] }[];
+  /** New strategies: how often an old strategy agreed and how those signals did. */
+  agreement: Record<string, AgreementSummary>;
   telegram: { configured: boolean; enabled: boolean };
 }
 
@@ -43,16 +46,22 @@ export async function getEngineStats(days: number): Promise<EngineStatsResponse>
     bucket[d.decision] = (bucket[d.decision] ?? 0) + 1;
   }
   const watches = sent.filter((d) => d.kind === "watch");
+  const cfg = await liveConfig(ENGINE_CONFIG);
+  const rows = sent.map(docToRow);
 
   return {
     days,
-    stats: breakdown(sent.map(docToRow)),
+    stats: breakdown(rows),
+    agreement: agreementStats(rows, (n) => isNewStrategy(cfg, n)),
     filtered,
     watches: { total: watches.length, upgraded: watches.filter((d) => d.status === "upgraded").length },
     strategies: (Object.keys(STRATEGY_LABELS) as StrategyName[]).map((id) => ({
       id,
       label: STRATEGY_LABELS[id],
-      enabled: ENGINE_CONFIG.strategies[id].enabled,
+      enabled: cfg.strategies[id].enabled,
+      defaultEnabled: ENGINE_CONFIG.strategies[id].enabled,
+      isNew: isNewStrategy(cfg, id),
+      regimes: (Object.keys(cfg.routing) as Regime[]).filter((r) => cfg.routing[r].includes(id)),
     })),
     telegram: { configured: isTelegramConfigured(), enabled: env.ENGINE_TELEGRAM_ENABLED },
   };

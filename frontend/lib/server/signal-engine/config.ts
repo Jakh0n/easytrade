@@ -18,7 +18,9 @@ export type StrategyName =
   | "pre_pump"
   | "funding_squeeze"
   | "liquidity_sweep"
-  | "breakout_retest";
+  | "breakout_retest"
+  // ── added Nov 2026 (isNew: true in their config blocks) ──
+  | "session_breakout";
 
 export type Regime = "TREND" | "RANGE" | "HIGH_VOL";
 
@@ -28,7 +30,25 @@ export const STRATEGY_LABELS: Record<StrategyName, string> = {
   funding_squeeze: "Funding Squeeze",
   liquidity_sweep: "Liquidity Sweep",
   breakout_retest: "Breakout Retest",
+  session_breakout: "Session Breakout",
 };
+
+/** Strategy config fields every block may have (old blocks omit the optional ones). */
+interface StrategyCommon {
+  enabled: boolean;
+  /** true = recently added: 🆕 tag in Telegram, and (if newStrategies.capOnlyNewAtC) max Grade C without an old strategy agreeing. */
+  isNew?: boolean;
+  /** Sent signals per symbol per UTC day from this strategy (0/undefined = unlimited). */
+  maxPerSymbolPerDay?: number;
+}
+
+export function strategyCommon(cfg: EngineConfig, name: StrategyName): StrategyCommon {
+  return cfg.strategies[name] as StrategyCommon;
+}
+
+export function isNewStrategy(cfg: EngineConfig, name: StrategyName): boolean {
+  return strategyCommon(cfg, name).isNew === true;
+}
 
 export const ENGINE_CONFIG = {
   // ───────────── Universe & data ─────────────
@@ -69,10 +89,19 @@ export const ENGINE_CONFIG = {
 
   /** Which strategies may run in each regime. A strategy also needs `enabled: true` below. */
   routing: {
-    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump"],
-    RANGE: ["liquidity_sweep", "pre_pump", "funding_squeeze"],
+    // Old strategies first (unchanged), new ones appended.
+    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump", "session_breakout"],
+    RANGE: ["liquidity_sweep", "pre_pump", "funding_squeeze", "session_breakout"],
     HIGH_VOL: ["liquidity_sweep", "funding_squeeze"],
   } as Record<Regime, StrategyName[]>,
+
+  /** Rules for strategies marked `isNew: true`. */
+  newStrategies: {
+    /** A signal coming ONLY from new strategies (no old strategy agreeing) is capped at Grade C. */
+    capOnlyNewAtC: true,
+    /** Shown before a new strategy's name in Telegram ("Trend Pullback + 🆕 Session Breakout"). */
+    tag: "🆕",
+  },
 
   /** In HIGH_VOL the stop distance is multiplied by this (TPs are re-scaled to keep the same R multiples). */
   highVolStopMult: 1.3,
@@ -207,6 +236,55 @@ export const ENGINE_CONFIG = {
       tp1RangeMult: 1,
       tp2RangeMult: 2,
       baseConfidence: 55,
+    },
+
+    // ───── new strategies ─────
+
+    session_breakout: {
+      enabled: true,
+      isNew: true,
+      /** One session signal per symbol per UTC day (London and NY together). */
+      maxPerSymbolPerDay: 1,
+      /** Session hours in UTC (decimals allowed: 13.5 = 13:30). Asia range is built from 15m bars in [start, end). */
+      asia: { startHour: 0, endHour: 7 },
+      /** Breakout windows: the breakout candle must OPEN inside one of them. */
+      london: { startHour: 7, endHour: 9 },
+      newYork: { startHour: 13, endHour: 15 },
+      /**
+       * Daylight saving. false = the hours above are used all year.
+       * true = the London/NY hours above are SUMMER (DST) times; while EU (London) / US (NY) DST is not
+       * in effect, that window shifts later by `dstShiftHours`. Asia never shifts.
+       */
+      dstAdjust: false,
+      dstShiftHours: 1,
+      /** Skip the day when Asia range height is outside [minRangeAtr1h, maxRangeAtr1h] × ATR(14, 1H). */
+      minRangeAtr1h: 0.5,
+      maxRangeAtr1h: 2.5,
+      /** Asia range needs at least this fraction of its 15m bars (missing data guard). */
+      minAsiaBarsFrac: 0.9,
+      /** Breakout candle (15m) volume > this × SMA(volAvgPeriod) of the bars before it. */
+      volMult: 1.8,
+      volAvgPeriod: 20,
+      /**
+       * Candles after the breakout that must all close outside the range before the signal is sent.
+       * A close back inside within these candles = sweep → no signal (Liquidity Sweep's territory).
+       */
+      confirmBars: 2,
+      /** Entry zone = Asia High ± this × ATR(15m) (Asia Low for shorts). */
+      zoneAtr: 0.2,
+      /** "Below retest low" SL candidate = zone low − this × ATR(15m). The tighter of it and the Asia midpoint is used. */
+      slBufferAtr: 0.1,
+      /** …but the stop is never closer than minSlAtr × ATR(minSlAtrTf) to the entry midpoint. */
+      minSlAtr: 0.7,
+      minSlAtrTf: "15m" as "15m" | "1h",
+      /** TP1 in R. TP2 = breakout level ± Asia range height × tp2RangeMult. */
+      tp1R: 1,
+      tp2RangeMult: 1,
+      /** Unfilled zone expires after this many minutes from the signal. */
+      validMin: 60,
+      baseConfidence: 55,
+      /** + up to this many confidence points for volume above volMult (2 pts per 0.5x). */
+      volBonusMax: 10,
     },
   },
 

@@ -7,8 +7,8 @@
  *   decide:          cooldown → R:R check → opposite-direction suppression → confluence grading
  *                    (merge into one group) → anti-late → hourly cap
  */
-import { STRATEGY_LABELS, type EngineConfig, type StrategyName } from "./config";
-import { gradeFor, rawKey, type SignalBook } from "./book";
+import { STRATEGY_LABELS, strategyCommon, type EngineConfig, type StrategyName } from "./config";
+import { gradeForGroup, rawKey, type SignalBook } from "./book";
 import { commonFactors, supportingFactors } from "./factors";
 import { computeIndicators, last } from "./indicators";
 import { detectRegime, strategiesFor, type RegimeInfo } from "./regime";
@@ -120,7 +120,7 @@ function buildGroup(ev: SymbolEvaluation, comps: Signal[], cfg: EngineConfig, ex
     kind: primary.kind,
     regime: ev.regime.regime,
     strategies,
-    grade: gradeFor(strategies.length, cfg),
+    grade: gradeForGroup(strategies, cfg),
     confidence: Math.min(100, primary.confidence + cfg.confluence.extraStrategyPts * (strategies.length - 1)),
     primary,
     components: sorted,
@@ -152,6 +152,8 @@ export function decide(evals: SymbolEvaluation[], book: SignalBook, now: number,
       const seen = book.seen.get(rawKey(sig));
       if (seen && !RETRYABLE.has(seen)) return false;
       if (book.inCooldown(ev.symbol, sig.strategy, sig.direction, sig.kind, now)) return false;
+      const perDay = strategyCommon(cfg, sig.strategy).maxPerSymbolPerDay;
+      if (perDay && book.countWithStrategySince(ev.symbol, sig.strategy, Math.floor(now / 86_400_000) * 86_400_000) >= perDay) return false;
       return true;
     });
     const isSeen = (sig: Signal) => book.seen.has(rawKey(sig));

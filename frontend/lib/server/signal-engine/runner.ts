@@ -22,6 +22,7 @@ import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
 import { decide, evaluateSymbol } from "./pipeline";
 import { runRiskLive, type LiveRiskResult } from "./risk/live";
+import { liveConfig } from "./settings";
 import { formatGroup, formatUpdate, formatUpgrade, strategyList } from "./telegram-format";
 import type { BookEntry, Decision, Direction, Grade, Invalidation, SignalKind } from "./types";
 
@@ -389,9 +390,14 @@ async function updateActive(cfg: EngineConfig, now: number, errors: string[]): P
 
 // ───────────── cycle ─────────────
 
-export async function runEngineCycle(cfg: EngineConfig = ENGINE_CONFIG, now: number = Date.now()): Promise<EngineRunResult> {
+export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now: number = Date.now()): Promise<EngineRunResult> {
   const started = Date.now();
   const errors: string[] = [];
+  // Website strategy toggles (fail open to the config file).
+  const cfg = await liveConfig(baseCfg).catch((e: unknown) => {
+    errors.push(`settings: ${e instanceof Error ? e.message : String(e)}`);
+    return baseCfg;
+  });
   if (!indexesSynced) {
     indexesSynced = true;
     await EngineSignal.syncIndexes().catch((e: unknown) => errors.push(`indexes: ${e instanceof Error ? e.message : String(e)}`));

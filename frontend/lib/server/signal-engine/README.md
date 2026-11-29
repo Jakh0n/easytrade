@@ -124,6 +124,49 @@ Units: **%** = percent (2 = 2%), **frac** = fraction (0.0005 = 0.05%), **ATR** =
 | `slAtr` / `entryZoneAtr` | 0.6 / 0.3 | SL beyond the level. Zone = level → level ± 0.3 ATR. |
 | `tp1RangeMult` / `tp2RangeMult` | 1 / 2 | Measured move: 1× / 2× range height. |
 
+## New strategies (Nov 2026)
+
+New strategies go through the same pipeline (regime routing → confluence → anti-late → risk → Telegram) and
+get the same trade management. While a strategy has `isNew: true`:
+- Telegram shows `🆕` before its name ("Strategies: Trend Pullback + 🆕 Session Breakout").
+- With `newStrategies.capOnlyNewAtC: true` (default), a group made **only** of new strategies is Grade C.
+  An old strategy joining (same group or a later confluence upgrade) grades normally.
+
+Turn any strategy (old or new) on/off instantly on `/engine` → "Strategiyalarni yoqish / o'chirish". The
+override is stored in Mongo (`EngineSettings`) and applied from the next cron run. The config value is the default.
+
+Quick estimate per new strategy: `npm run backtest:new -- --strategy <name> [--days 180] [--symbols …] [--risk]`.
+It runs old-only vs old + that strategy and prints the strategy's numbers, agreement with old strategies, and the engine delta.
+
+### common keys (any strategy block)
+| Key | Default | Meaning |
+|---|---|---|
+| `isNew` | true on new ones | 🆕 tag + Grade C cap (see above). Set to false once you trust it. |
+| `maxPerSymbolPerDay` | — | Sent signals per symbol per UTC day from this strategy (checked in `decide`). |
+| `newStrategies.capOnlyNewAtC` | true | Only-new-strategy signals capped at Grade C. |
+| `newStrategies.tag` | 🆕 | Prefix shown in Telegram. |
+
+### strategies.session_breakout (6)
+| Key | Default | Meaning |
+|---|---|---|
+| `maxPerSymbolPerDay` | 1 | One session signal per symbol per day (London and NY together). |
+| `asia.startHour` / `endHour` | 0 / 7 | Asia range = 15m bars opening in [00:00, 07:00) UTC. |
+| `london` / `newYork` | 7–9 / 13–15 | Breakout windows (UTC). The breakout candle must open inside one. |
+| `dstAdjust` / `dstShiftHours` | false / 1 | false = hours used all year as written. true = London/NY hours are summer times and shift 1h later while EU/US DST is off. Asia never shifts. |
+| `minRangeAtr1h` / `maxRangeAtr1h` | 0.5 / 2.5 | Skip the day if Asia height is outside 0.5–2.5 × ATR(14, 1H). |
+| `minAsiaBarsFrac` | 0.9 | Asia needs ≥ 90% of its 15m bars (data-gap guard). |
+| `volMult` / `volAvgPeriod` | 1.8 / 20 | Breakout candle volume > 1.8 × SMA20 of the bars before it. Must be the day's first close beyond the level. |
+| `confirmBars` | 2 | The next 2 candles must close outside. A close back inside = sweep → no signal (Liquidity Sweep's job). The signal is sent after these 2 candles. |
+| `zoneAtr` | 0.2 | Entry zone = Asia High ± 0.2 ATR(15m) (retest). Mirror at Asia Low. |
+| `slBufferAtr` | 0.1 | "Below retest" stop = zone low − 0.1 ATR(15m). The tighter of it and the Asia midpoint is used… |
+| `minSlAtr` / `minSlAtrTf` | 0.7 / 15m | …but never closer than 0.7 × ATR(15m) to the entry. `1h` was backtested: much worse (PF 0.51). |
+| `tp1R` / `tp2RangeMult` | 1 / 1 | TP1 = 1R. TP2 = breakout level ± 1 × Asia height. |
+| `validMin` | 60 | Unfilled zone expires after 60 min. |
+| `baseConfidence` / `volBonusMax` | 55 / 10 | Confidence 55 + up to 10 for volume above 1.8x. |
+
+Routing: TREND and RANGE (not HIGH_VOL). Note that many Asia ranges are tight. The stop is then small
+vs fees, so the existing `antiLate.maxCostR` filter rejects about 3 of 4 raw breakouts.
+
 ### shared
 | Key | Default | Meaning |
 |---|---|---|

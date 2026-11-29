@@ -6,8 +6,8 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useEngineSignals, useEngineStats, useRunEngine } from "@/hooks/useEngine";
-import { ApiError, type EngineStrategySummary, type EngineStrategyId } from "@/lib/api";
+import { useEngineSignals, useEngineStats, useRunEngine, useUpdateEngineStrategies } from "@/hooks/useEngine";
+import { ApiError, type EngineStatsResponse, type EngineStrategySummary, type EngineStrategyId } from "@/lib/api";
 import { formatDate, formatPrice } from "@/lib/format";
 import { pairLabel, signed } from "@/lib/fq";
 import { cn } from "@/lib/utils";
@@ -19,6 +19,7 @@ const STRATEGY_LABEL: Record<EngineStrategyId, string> = {
   funding_squeeze: "Funding Squeeze",
   liquidity_sweep: "Liquidity Sweep",
   breakout_retest: "Breakout Retest",
+  session_breakout: "Session Breakout",
 };
 
 const DAY_OPTIONS = [
@@ -100,6 +101,96 @@ function SummaryHead({ first, extra }: { first: string; extra?: string }) {
   );
 }
 
+function StrategyName({ label, isNew }: { label: string; isNew: boolean }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {isNew && (
+        <span aria-label="yangi strategiya" title="Yangi strategiya">
+          🆕
+        </span>
+      )}
+      {label}
+    </span>
+  );
+}
+
+function StrategyTogglesPanel({ data }: { data: EngineStatsResponse }) {
+  const update = useUpdateEngineStrategies();
+  const toggle = (id: EngineStrategyId, enabled: boolean) =>
+    update.mutate(
+      { [id]: !enabled },
+      {
+        onSuccess: () => toast.success("Saqlandi — keyingi cron (≤1 daqiqa) dan qo'llanadi"),
+        onError: (e) => toast.error(e instanceof ApiError ? e.message : "Xato"),
+      },
+    );
+  return (
+    <Panel title="Strategiyalarni yoqish / o'chirish (admin)" bodyClassName="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      {data.strategies.map((st) => (
+        <label key={st.id} className="flex cursor-pointer items-start gap-3 rounded-md border border-border px-3 py-2 hover:bg-muted/40">
+          <input
+            type="checkbox"
+            className="mt-1 size-4 accent-primary"
+            checked={st.enabled}
+            disabled={update.isPending}
+            onChange={() => toggle(st.id, st.enabled)}
+          />
+          <span className="min-w-0">
+            <span className="block text-sm font-medium">
+              <StrategyName label={st.label} isNew={st.isNew} />
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              {st.regimes.length ? st.regimes.join(" · ") : "hech qaysi rejimda"}
+              {st.enabled !== st.defaultEnabled && ` · config: ${st.defaultEnabled ? "yoqiq" : "o'chiq"}`}
+            </span>
+          </span>
+        </label>
+      ))}
+      <p className="text-xs text-muted-foreground sm:col-span-2 lg:col-span-3">
+        O&apos;chirilgan strategiya yangi signal bermaydi; ochiq signallari kuzatilishda davom etadi. 🆕 = yangi strategiya: faqat
+        yangi strategiyalardan kelgan signal Grade C dan oshmaydi.
+      </p>
+    </Panel>
+  );
+}
+
+function AgreementPanel({ data }: { data: EngineStatsResponse }) {
+  const rows = data.strategies.filter((st) => st.isNew);
+  if (!rows.length) return null;
+  return (
+    <Panel title="Yangi strategiyalar: eski strategiya bilan kelishuv" bodyClassName="p-0">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Yangi strategiyalar eski strategiyalar bilan kelishgan va kelishmagan signallar natijasi</caption>
+          <SummaryHead first="Strategiya · holat" extra="Kelishuv" />
+          <tbody className="divide-y divide-border">
+            {rows.flatMap((st) => {
+              const a = data.agreement[st.id];
+              return [
+                <SummaryRow
+                  key={`${st.id}-with`}
+                  name={<span className="inline-flex items-center gap-1.5"><StrategyName label={st.label} isNew /> · eski bilan</span>}
+                  s={a?.withOld}
+                  extra={a ? `${a.agreeRatePct.toFixed(0)}% / ${a.total}` : "—"}
+                />,
+                <SummaryRow
+                  key={`${st.id}-alone`}
+                  name={<span className="inline-flex items-center gap-1.5"><StrategyName label={st.label} isNew /> · yolg&apos;iz</span>}
+                  s={a?.withoutOld}
+                  extra=""
+                />,
+              ];
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        &quot;Eski bilan&quot; = shu signalga kamida bitta eski strategiya ham qo&apos;shilgan (konfluens). Kelishuv = shunday signallar ulushi.
+      </p>
+    </Panel>
+  );
+}
+
 export function EngineView() {
   const [days, setDays] = useState<"7" | "30" | "90">("30");
   const [showFiltered, setShowFiltered] = useState<"sent" | "all">("sent");
@@ -123,7 +214,7 @@ export function EngineView() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Engine v2</h1>
           <p className="text-sm text-muted-foreground">
-            5 ta mustaqil strategiya (OR) · konfluens bahosi A/B/C · anti-late filtr — natija R da, xarajatlar ayirilgan
+            {data ? data.strategies.length : 5} ta mustaqil strategiya (OR) · konfluens bahosi A/B/C · anti-late filtr — natija R da, xarajatlar ayirilgan
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -179,7 +270,7 @@ export function EngineView() {
                       key={st.id}
                       name={
                         <span className="inline-flex items-center gap-2">
-                          {st.label}
+                          <StrategyName label={st.label} isNew={st.isNew} />
                           {!st.enabled && <Tag tone="muted">o&apos;chiq</Tag>}
                         </span>
                       }
@@ -198,6 +289,9 @@ export function EngineView() {
           <div className="space-y-2 p-4">{Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-8" />)}</div>
         )}
       </Panel>
+
+      {data && <StrategyTogglesPanel data={data} />}
+      {data && <AgreementPanel data={data} />}
 
       {data && (
         <div className="grid gap-5 lg:grid-cols-2">
@@ -279,7 +373,7 @@ export function EngineView() {
                         <span className="ml-1.5 text-xs text-muted-foreground">{s.kind === "watch" ? "WATCH" : `Grade ${s.grade}`}</span>
                       </td>
                       <td className="px-3 py-2.5"><SideTag side={s.direction} /></td>
-                      <td className="hidden px-3 py-2.5 text-xs md:table-cell">{s.strategies.map((x) => STRATEGY_LABEL[x] ?? x).join(" + ")}</td>
+                      <td className="hidden px-3 py-2.5 text-xs md:table-cell">{s.strategies.map((x) => `${data?.strategies.find((st) => st.id === x)?.isNew ? "🆕 " : ""}${STRATEGY_LABEL[x] ?? x}`).join(" + ")}</td>
                       <td className="num hidden px-3 py-2.5 text-right whitespace-nowrap lg:table-cell">
                         {formatPrice(s.entryZoneLow)} – {formatPrice(s.entryZoneHigh)}
                       </td>

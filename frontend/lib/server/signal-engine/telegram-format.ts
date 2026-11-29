@@ -1,4 +1,4 @@
-import { STRATEGY_LABELS, type StrategyName } from "./config";
+import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, type EngineConfig, type StrategyName } from "./config";
 import type { LifecycleEvent, TradePlan, TradeState } from "./lifecycle";
 import { rewardRisk } from "./pipeline";
 import type { GroupedSignal } from "./types";
@@ -12,8 +12,13 @@ export function fmtPrice(price: number): string {
   return Number(price.toFixed(digits)).toLocaleString("en-US", { maximumFractionDigits: digits, useGrouping: false });
 }
 
-export function strategyList(names: StrategyName[]): string {
-  return names.map((n) => STRATEGY_LABELS[n]).join(" + ");
+/** "Session Breakout" → "🆕 Session Breakout" while the strategy has isNew: true. */
+export function strategyLabel(name: StrategyName, cfg: EngineConfig = ENGINE_CONFIG): string {
+  return isNewStrategy(cfg, name) ? `${cfg.newStrategies.tag} ${STRATEGY_LABELS[name]}` : STRATEGY_LABELS[name];
+}
+
+export function strategyList(names: StrategyName[], cfg: EngineConfig = ENGINE_CONFIG): string {
+  return names.map((n) => strategyLabel(n, cfg)).join(" + ");
 }
 
 /**

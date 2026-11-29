@@ -105,3 +105,35 @@ export function breakdown(allRows: TradeRow[]): StatsBreakdown {
     byGrade: mapValues(groupBy(rows, (r) => [r.grade]), summarize),
   };
 }
+
+export interface AgreementSummary {
+  /** Signals where the strategy took part. */
+  total: number;
+  /** % of them where at least one OLD strategy agreed. */
+  agreeRatePct: number;
+  /** Performance with an old strategy agreeing vs without. */
+  withOld: StrategySummary;
+  withoutOld: StrategySummary;
+}
+
+/**
+ * For each new strategy: how often an old strategy agreed with it (same confluence group)
+ * and how those signals performed compared with the ones it sent without old support.
+ */
+export function agreementStats(allRows: TradeRow[], isNew: (s: StrategyName) => boolean): Record<string, AgreementSummary> {
+  const rows = allRows.filter((r) => r.kind === "entry");
+  const out: Record<string, AgreementSummary> = {};
+  const names = [...new Set(rows.flatMap((r) => r.strategies))].filter(isNew);
+  for (const name of names) {
+    const mine = rows.filter((r) => r.strategies.includes(name));
+    const withOld = mine.filter((r) => r.strategies.some((s) => !isNew(s)));
+    const withoutOld = mine.filter((r) => !r.strategies.some((s) => !isNew(s)));
+    out[name] = {
+      total: mine.length,
+      agreeRatePct: mine.length ? (withOld.length / mine.length) * 100 : 0,
+      withOld: summarize(withOld),
+      withoutOld: summarize(withoutOld),
+    };
+  }
+  return out;
+}

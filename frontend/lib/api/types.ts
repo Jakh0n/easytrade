@@ -19,7 +19,13 @@ export type {
 
 // ───────────── Signal engine v2 ─────────────
 
-export type EngineStrategyId = "trend_pullback" | "pre_pump" | "funding_squeeze" | "liquidity_sweep" | "breakout_retest";
+export type EngineStrategyId =
+  | "trend_pullback"
+  | "pre_pump"
+  | "funding_squeeze"
+  | "liquidity_sweep"
+  | "breakout_retest"
+  | "session_breakout";
 
 export interface EngineStrategySummary {
   signals: number;
@@ -50,8 +56,23 @@ export interface EngineStatsResponse {
   };
   filtered: Record<string, Record<string, number>>;
   watches: { total: number; upgraded: number };
-  strategies: { id: EngineStrategyId; label: string; enabled: boolean }[];
+  strategies: {
+    id: EngineStrategyId;
+    label: string;
+    enabled: boolean;
+    defaultEnabled: boolean;
+    isNew: boolean;
+    regimes: ("TREND" | "RANGE" | "HIGH_VOL")[];
+  }[];
+  agreement: Record<string, EngineAgreementSummary>;
   telegram: { configured: boolean; enabled: boolean };
+}
+
+export interface EngineAgreementSummary {
+  total: number;
+  agreeRatePct: number;
+  withOld: EngineStrategySummary;
+  withoutOld: EngineStrategySummary;
 }
 
 export interface EngineSignalRecord {

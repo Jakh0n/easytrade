@@ -3,7 +3,7 @@
  * cooldowns and the hourly cap. Live hydrates it from MongoDB each run; the backtest keeps
  * it in memory. Both mutate it ONLY through `applyDecisions`, so the rules behave identically.
  */
-import type { EngineConfig, StrategyName } from "./config";
+import { isNewStrategy, type EngineConfig, type StrategyName } from "./config";
 import type { BookEntry, Decision, Direction, Grade, Signal, SignalKind } from "./types";
 
 export const ACTIVE_STATUSES = new Set(["pending", "open", "tp1", "watch"]);
@@ -14,6 +14,12 @@ export function rawKey(s: Pick<Signal, "strategy" | "symbol" | "direction" | "ki
 
 export function gradeFor(count: number, cfg: EngineConfig): Grade {
   return count >= cfg.confluence.gradeA ? "A" : count >= cfg.confluence.gradeB ? "B" : "C";
+}
+
+/** Grade of a group: by strategy count, capped at C when only new strategies agree (newStrategies.capOnlyNewAtC). */
+export function gradeForGroup(strategies: StrategyName[], cfg: EngineConfig): Grade {
+  if (cfg.newStrategies.capOnlyNewAtC && strategies.length && strategies.every((s) => isNewStrategy(cfg, s))) return "C";
+  return gradeFor(strategies.length, cfg);
 }
 
 export class SignalBook {
@@ -47,6 +53,11 @@ export class SignalBook {
 
   hasActiveEntry(symbol: string, direction: Direction): boolean {
     return this.entries.some((e) => e.symbol === symbol && e.direction === direction && e.kind === "entry" && ACTIVE_STATUSES.has(e.status));
+  }
+
+  /** Sent groups for symbol that include `strategy`, created at/after `since`. */
+  countWithStrategySince(symbol: string, strategy: StrategyName, since: number): number {
+    return this.entries.filter((e) => e.symbol === symbol && e.createdAt >= since && e.strategies.includes(strategy)).length;
   }
 
   sentSince(time: number): number {

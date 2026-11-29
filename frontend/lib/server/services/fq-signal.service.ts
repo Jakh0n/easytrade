@@ -1,17 +1,20 @@
 import { env } from "../config/env";
-import { FqSignal, type FqSignalDoc } from "../models/FqSignal";
+import { FqSignal, LEGACY_STRATEGY_IDS, type FqSignalDoc } from "../models/FqSignal";
 import { getKlines, getKlinesRange } from "./binance.service";
 import { CHART_COLORS, renderSignalChart } from "./chart-image.service";
 import { calculateEMA } from "./indicators.service";
 import { runFqScan } from "./fq-scanner.service";
-import { runDayScan } from "./day.strategy.service";
-import { DAY_BAR_MS, DAY_CONFIG, computeSupertrend, evaluateDayOutcome } from "./day-strategy/engine";
-import { FQ_INTERVAL } from "./fq.strategy.service";
+import { FQ_PROFILES, type FqProfile, type FqStrategyId } from "./fq.strategy.service";
 import { evaluateSignalOutcome, SIGNAL_MAX_BARS } from "./fq-strategy/outcome";
+import { runMomentumRebalance } from "./momentum.service";
+import { getRegimeGate } from "./market-regime.service";
+import { mtfAllows } from "./signal-quality.service";
+import { replyWithAiCommentary } from "./ai-commentary.service";
+import { SMC_INTERVAL, SMC_INTERVAL_MS, runSmcSignals, updatePendingSmc } from "./smc.service";
+import { CHECKER_INTERVAL, CHECKER_INTERVAL_MS, runCheckerSignals } from "./signal-checker/telegram";
+import { MTF_INTERVAL, MTF_INTERVAL_MS, MTF_LABEL, runMtfSignals, updatePendingMtf } from "./mtf-strategy/signals";
 import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "./telegram.service";
 import type {
-  Candle,
-  DayAnalysis,
   FqScanCoin,
   SignalRecord,
   SignalRunResult,
@@ -19,10 +22,6 @@ import type {
   SignalsResponse,
   StrategyId,
 } from "../types/index";
-
-const HOUR_MS = 3_600_000;
-/** Day signal natijasini hisoblashda Supertrend uchun isitish shamlari. */
-const DAY_WARMUP_BARS = 250;
 
 /** Eski hujjatlarda `strategy` maydoni yo'q — ular FQ v3 hisoblanadi. */
 function strategyFilter(strategy: StrategyId): { strategy: { $in: (StrategyId | null)[] } } {
@@ -67,17 +66,19 @@ function coinUrl(symbol: string): string | null {
   return env.APP_URL ? `${env.APP_URL.replace(/\/$/, "")}/coin/${symbol}` : null;
 }
 
-export function buildSignalMessage(coin: FqScanCoin): string {
+export function buildSignalMessage(coin: FqScanCoin, regime: string | null = null): string {
   const long = coin.side === "long";
   const stopPct = Math.abs((coin.stopLoss - coin.entry) / coin.entry) * 100;
   const notionalPct = (coin.riskPercent / stopPct) * 100;
   const setup = coin.setup === "breakout" ? "Breakout" : "Pullback";
   const htf = coin.htfBias === "bullish" ? "bullish" : coin.htfBias === "bearish" ? "bearish" : "—";
   const url = coinUrl(coin.symbol);
+  const profile = FQ_PROFILES[coin.strategyId];
 
   const lines = [
     `${long ? "🟢" : "🔴"} <b>${long ? "LONG" : "SHORT"} · ${escapeHtml(pairLabel(coin.symbol))}</b> — ${setup}`,
-    `<i>FQ Strategy v3 · ${coin.timeframe.toUpperCase()} kirish · ${coin.htfTimeframe.toUpperCase()} trend ${htf}</i>`,
+    `📌 <b>${escapeHtml(profile.label)}</b>`,
+    `<i>${coin.timeframe.toUpperCase()} kirish · ${coin.htfTimeframe.toUpperCase()} trend ${htf}${coin.confluences.length ? ` · ${escapeHtml(coin.confluences.join(" · "))}` : ""}</i>`,
     "",
     `Kirish:  <code>${formatSignalPrice(coin.entry)}</code>`,
     `Stop:    <code>${formatSignalPrice(coin.stopLoss)}</code>  (${pctFrom(coin.entry, coin.stopLoss)})`,
@@ -87,67 +88,15 @@ export function buildSignalMessage(coin: FqScanCoin): string {
     `Hajm: ${coin.riskPercent}% risk → pozitsiya ≈ kapitalning <b>${notionalPct.toFixed(0)}%</b>${notionalPct > 100 ? ` (≈${Math.ceil(notionalPct / 100)}x leverage)` : ""}`,
     `ADX ${coin.indicators.adx.toFixed(1)} · RSI ${coin.indicators.rsi.toFixed(0)} · 24s ${coin.priceChangePercent >= 0 ? "+" : ""}${coin.priceChangePercent.toFixed(2)}%`,
   ];
+  if (regime) lines.push(`🌐 Bozor: ${escapeHtml(regime)}`);
   if (url) lines.push("", `<a href="${url}">Grafik va tafsilotlar →</a>`);
   return lines.join("\n");
 }
 
-export function buildDaySignalMessage(coin: DayAnalysis): string {
-  const long = coin.side === "long";
-  const stopPct = Math.abs((coin.stopLoss - coin.entry) / coin.entry) * 100;
-  const notionalPct = (coin.riskPercent / stopPct) * 100;
-  const url = coinUrl(coin.symbol);
-  const lines = [
-    `${long ? "🟢" : "🔴"} <b>${long ? "LONG" : "SHORT"} · ${escapeHtml(pairLabel(coin.symbol))}</b> — Day trade`,
-    `<i>Supertrend(${DAY_CONFIG.stLen}, ${DAY_CONFIG.stMult}) · ${coin.timeframe.toUpperCase()} · ${coin.htfTimeframe.toUpperCase()} trend ${coin.htfBias ?? "—"}</i>`,
-    "",
-    `Kirish:  <code>${formatSignalPrice(coin.entry)}</code>`,
-    `Stop:    <code>${formatSignalPrice(coin.stopLoss)}</code>  (${pctFrom(coin.entry, coin.stopLoss)})`,
-    `Chiqish: Supertrend teskari o'girilganda (TP yo'q, trend bilan yurish)`,
-    "",
-    `Hajm: ${coin.riskPercent}% risk → pozitsiya ≈ kapitalning <b>${notionalPct.toFixed(0)}%</b>${notionalPct > 100 ? ` (≈${Math.ceil(notionalPct / 100)}x leverage)` : ""}`,
-    `24s ${coin.priceChangePercent >= 0 ? "+" : ""}${coin.priceChangePercent.toFixed(2)}% · win rate past (~30%), foyda katta savdolardan`,
-  ];
-  if (url) lines.push("", `<a href="${url}">Grafik →</a>`);
-  return lines.join("\n");
-}
-
-/** Day signal grafigi: oxirgi ~90 ta 15M sham, Supertrend, kirish/stop. */
-const DAY_CHART_BARS = 90;
-/** Day'da TP yo'q — yashil zona faqat yo'nalish uchun 2R mo'ljal (backtestda foyda katta savdolardan). */
-const DAY_CHART_TARGET_R = 2;
-export async function buildDaySignalChart(coin: DayAnalysis, candlesOverride?: Candle[]): Promise<Buffer> {
-  const candles =
-    candlesOverride ??
-    (await getKlines(coin.symbol, DAY_CONFIG.interval, 500, coin.marketType)).filter((c) => c.closeTime <= Date.now());
-  const { dir, line } = computeSupertrend(candles);
-  const from = Math.max(0, candles.length - DAY_CHART_BARS);
-  const long = coin.side === "long";
-  return renderSignalChart({
-    title: `${long ? "LONG" : "SHORT"} · ${pairLabel(coin.symbol)} — savdoga kirildi`,
-    subtitle: `Day trade · Supertrend(${DAY_CONFIG.stLen}, ${DAY_CONFIG.stMult}) · ${DAY_CONFIG.interval.toUpperCase()} · ${DAY_CONFIG.htfInterval.toUpperCase()} trend ${coin.htfBias ?? "—"}`,
-    side: long ? "long" : "short",
-    candles: candles.slice(from),
-    lines: [{ values: line.slice(from), dir: dir.slice(from), label: `Supertrend(${DAY_CONFIG.stLen}, ${DAY_CONFIG.stMult})` }],
-    levels: [
-      { price: coin.stopLoss, label: "STOP", color: CHART_COLORS.stop },
-      { price: coin.entry, label: "KIRISH", color: CHART_COLORS.entry },
-    ],
-    signalTime: coin.signalTime ?? undefined,
-    marker: `${long ? "LONG" : "SHORT"} ST`,
-    position: {
-      entry: coin.entry,
-      stopLoss: coin.stopLoss,
-      target: coin.entry + (coin.entry - coin.stopLoss) * DAY_CHART_TARGET_R,
-      targetLabel: "Mo'ljal (TP emas)",
-    },
-    formatPrice: formatSignalPrice,
-  });
-}
-
-/** Swing signal grafigi: oxirgi ~90 ta 1H sham, EMA 20/50, kirish/stop/TP1/TP2. */
+/** Swing signal grafigi: oxirgi ~90 ta sham (1H yoki 4H), EMA 20/50, kirish/stop/TP1/TP2. */
 const SWING_CHART_BARS = 90;
 export async function buildSwingSignalChart(coin: FqScanCoin): Promise<Buffer> {
-  const raw = await getKlines(coin.symbol, FQ_INTERVAL, 300, coin.marketType);
+  const raw = await getKlines(coin.symbol, coin.timeframe, 300, coin.marketType);
   const candles = raw.filter((c) => c.closeTime <= Date.now());
   const closes = candles.map((c) => c.close);
   const from = Math.max(0, candles.length - SWING_CHART_BARS);
@@ -155,7 +104,7 @@ export async function buildSwingSignalChart(coin: FqScanCoin): Promise<Buffer> {
   const setup = coin.setup === "breakout" ? "Breakout" : "Pullback";
   return renderSignalChart({
     title: `${long ? "LONG" : "SHORT"} · ${pairLabel(coin.symbol)} — savdoga kirildi`,
-    subtitle: `Swing · FQ v3 ${setup} · ${coin.timeframe.toUpperCase()} · ${coin.htfTimeframe.toUpperCase()} trend ${coin.htfBias ?? "—"}`,
+    subtitle: `${FQ_PROFILES[coin.strategyId].label} · ${setup} · ${coin.htfTimeframe.toUpperCase()} trend ${coin.htfBias ?? "—"}`,
     side: long ? "long" : "short",
     candles: candles.slice(from),
     lines: [
@@ -177,17 +126,18 @@ export async function buildSwingSignalChart(coin: FqScanCoin): Promise<Buffer> {
 
 /** Rasm + matn; rasm chizish yoki sendPhoto xato bersa — oddiy matn (signal yo'qolmaydi). */
 async function sendWithChart(symbol: string, text: string, chart: () => Promise<Buffer>): Promise<number> {
+  let image: Buffer | null = null;
+  let messageId: number;
   try {
-    return await sendTelegramPhoto(await chart(), text);
+    image = await chart();
+    messageId = await sendTelegramPhoto(image, text);
   } catch (error) {
     console.error(`Signal grafigi ${symbol}:`, error instanceof Error ? error.message : error);
-    return sendTelegramMessage(text);
+    messageId = await sendTelegramMessage(text);
   }
-}
-
-/** Day signalni rasm bilan yuboradi. */
-async function sendDaySignal(coin: DayAnalysis): Promise<number> {
-  return sendWithChart(coin.symbol, buildDaySignalMessage(coin), () => buildDaySignalChart(coin));
+  // ChatGPT izohi — signalga reply (filtr emas; xato bo'lsa jim o'tadi).
+  await replyWithAiCommentary(messageId, text, image, sendTelegramMessage);
+  return messageId;
 }
 
 const STATUS_MESSAGES: Partial<Record<SignalStatus, (r: number) => string>> = {
@@ -195,14 +145,21 @@ const STATUS_MESSAGES: Partial<Record<SignalStatus, (r: number) => string>> = {
   tp2: (r) => `🎯 <b>TP2 urildi</b> — savdo yopildi, jami <b>+${r.toFixed(2)}R</b>`,
   be: (r) => `⚖️ <b>BE da yopildi</b> — jami <b>+${r.toFixed(2)}R</b>`,
   sl: (r) => `🛑 <b>Stop urildi</b> — <b>${r.toFixed(2)}R</b>`,
-  exit: (r) => `🔁 <b>Supertrend teskari</b> — savdo yopildi, natija <b>${r >= 0 ? "+" : ""}${r.toFixed(2)}R</b>`,
   expired: (r) => `⌛ <b>Muddat o'tdi</b> — yopilmadi, hozirgi natija ${r >= 0 ? "+" : ""}${r.toFixed(2)}R`,
 };
 
 function buildStatusMessage(doc: FqSignalDoc, status: SignalStatus, resultR: number | null): string | null {
   const builder = STATUS_MESSAGES[status];
   if (!builder) return null;
-  const head = `${doc.side === "long" ? "LONG" : "SHORT"} · ${escapeHtml(pairLabel(doc.symbol))}`;
+  const label =
+    doc.strategy === "smc_4h"
+        ? "SMC 4H"
+        : doc.strategy === "smc_5m"
+          ? "SMC 5M"
+          : doc.strategy === "smc_mtf"
+            ? MTF_LABEL
+          : FQ_PROFILES[(doc.strategy ?? "fq_v3") as FqStrategyId].label;
+  const head = `${doc.side === "long" ? "LONG" : "SHORT"} · ${escapeHtml(pairLabel(doc.symbol))} · ${escapeHtml(label)}`;
   return `${builder(resultR ?? 0)}\n<i>${head}</i>`;
 }
 
@@ -226,49 +183,29 @@ async function sentTodayCount(strategy: StrategyId): Promise<number> {
   });
 }
 
-async function updateDaySignal(doc: FqSignalDoc): Promise<{ status: SignalStatus; resultR: number | null; closedAt: number | null }> {
-  const signalTime = doc.signalTime.getTime();
-  const candles = (
-    await getKlinesRange(
-      doc.symbol,
-      DAY_CONFIG.interval,
-      signalTime - DAY_WARMUP_BARS * DAY_BAR_MS,
-      Date.now(),
-      doc.marketType as "spot" | "futures",
-    )
-  ).filter((c) => c.closeTime <= Date.now());
-  return evaluateDayOutcome(
-    { side: doc.side as "long" | "short", entry: doc.entry, stopLoss: doc.stopLoss, signalTime },
-    candles,
-  );
-}
-
 /** Ochiq signallarni TP1/TP2/SL bo'yicha yangilaydi va o'zgarishni Telegramga reply qiladi. */
 async function updateOpenSignals(errors: string[]): Promise<number> {
-  const open = await FqSignal.find({ status: { $in: ["open", "tp1"] } }).limit(50);
+  const open = await FqSignal.find({
+    status: { $in: ["open", "tp1"] },
+    strategy: { $nin: [...LEGACY_STRATEGY_IDS] },
+  }).limit(50);
   let updated = 0;
 
   for (const doc of open) {
     try {
-      if (doc.strategy === "st_day") {
-        const outcome = await updateDaySignal(doc);
-        if (outcome.status === doc.status) continue;
-        doc.status = outcome.status;
-        doc.resultR = outcome.resultR;
-        doc.closedAt = outcome.closedAt ? new Date(outcome.closedAt) : null;
-        await doc.save();
-        updated += 1;
-        if (doc.telegramMessageId && telegramActive()) {
-          const text = buildStatusMessage(doc, outcome.status, outcome.resultR);
-          if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId });
-        }
-        continue;
-      }
-
-      const start = doc.signalTime.getTime() + HOUR_MS;
-      const end = Math.min(Date.now(), start + SIGNAL_MAX_BARS * HOUR_MS);
+      // SMC: savdo limit to'lgan shamdan keyin boshlanadi; FQ: signal shamidan keyin.
+      const { interval, intervalMs } =
+        doc.strategy === "smc_4h"
+          ? { interval: SMC_INTERVAL, intervalMs: SMC_INTERVAL_MS }
+          : doc.strategy === "smc_5m"
+            ? { interval: CHECKER_INTERVAL, intervalMs: CHECKER_INTERVAL_MS }
+            : doc.strategy === "smc_mtf"
+              ? { interval: MTF_INTERVAL, intervalMs: MTF_INTERVAL_MS }
+            : FQ_PROFILES[(doc.strategy ?? "fq_v3") as FqStrategyId];
+      const start = (doc.filledAt ?? doc.signalTime).getTime() + intervalMs;
+      const end = Math.min(Date.now(), start + SIGNAL_MAX_BARS * intervalMs);
       const candles = (
-        await getKlinesRange(doc.symbol, FQ_INTERVAL, start, end, doc.marketType as "spot" | "futures")
+        await getKlinesRange(doc.symbol, interval, start, end, doc.marketType as "spot" | "futures")
       ).filter((c) => c.closeTime <= Date.now());
 
       const outcome = evaluateSignalOutcome(
@@ -309,33 +246,52 @@ async function updateOpenSignals(errors: string[]): Promise<number> {
   return updated;
 }
 
-export async function runSignalCycle(): Promise<SignalRunResult> {
-  const errors: string[] = [];
-  await syncIndexesOnce();
-  const scan = await runFqScan(env.TELEGRAM_SIGNAL_MARKET, { fresh: true });
+/** Yoqilgan swing profillari (har biri alohida strategiya, alohida limit). */
+function enabledFqProfiles(): FqProfile[] {
+  const list: FqProfile[] = [];
+  if (env.FQ_1H_SIGNALS_ENABLED) list.push(FQ_PROFILES.fq_v3);
+  if (env.FQ_4H_SIGNALS_ENABLED) list.push(FQ_PROFILES.fq_4h);
+  return list;
+}
 
+/** Bitta FQ profili: skaner → yangi signallar → Telegram. */
+async function runFqSignals(
+  profile: FqProfile,
+  errors: string[],
+): Promise<{ scanned: number; newSignals: number; sent: number }> {
+  const scan = await runFqScan(env.TELEGRAM_SIGNAL_MARKET, { fresh: true, strategy: profile.id });
+
+  // Bozor rejimi (BTC / TOTAL3 / BTC.D) strategiyaga mos bo'lmagan tomondagi signallar olinmaydi.
+  const regime = await getRegimeGate(profile.id, env.TELEGRAM_SIGNAL_MARKET, errors);
   const fresh = scan.coins.filter(
-    (c) => c.verdict === "enter" && c.signalBarsAgo === 0 && c.signalTime !== null && c.side !== null,
+    (c) =>
+      c.verdict === "enter" &&
+      c.signalBarsAgo === 0 &&
+      c.signalTime !== null &&
+      c.side !== null &&
+      regime.allows(c.side, c.symbol),
   );
 
-  // Pine: pyramiding = 0 — shu coinda ochiq signal bo'lsa yangisi olinmaydi.
+  // Pine: pyramiding = 0 — shu strategiyada shu coinda ochiq signal bo'lsa yangisi olinmaydi.
   const openSymbols = new Set(
-    (await FqSignal.find({ ...strategyFilter("fq_v3"), status: { $in: ["open", "tp1"] } }, { symbol: 1 })).map(
+    (await FqSignal.find({ ...strategyFilter(profile.id), status: { $in: ["open", "tp1"] } }, { symbol: 1 })).map(
       (d) => d.symbol,
     ),
   );
 
   let newSignals = 0;
   let sent = 0;
-  let dailyLeft = env.TELEGRAM_MAX_SIGNALS_PER_DAY - (await sentTodayCount("fq_v3"));
+  let dailyLeft = env.TELEGRAM_MAX_SIGNALS_PER_DAY - (await sentTodayCount(profile.id));
 
   for (const coin of fresh) {
     if (openSymbols.has(coin.symbol)) continue;
+    // Yuqori TF tasdig'i (1D EMA50/200) — strategiyaga qoida bo'lsa.
+    if (!(await mtfAllows(profile.id, coin.symbol, coin.side as "long" | "short", coin.marketType, errors))) continue;
 
     let doc: FqSignalDoc;
     try {
       doc = await FqSignal.create({
-        strategy: "fq_v3",
+        strategy: profile.id,
         symbol: coin.symbol,
         marketType: coin.marketType,
         side: coin.side as "long" | "short",
@@ -349,7 +305,7 @@ export async function runSignalCycle(): Promise<SignalRunResult> {
       });
     } catch (error) {
       if (isDuplicateKey(error)) continue; // allaqachon yuborilgan
-      errors.push(`${coin.symbol}: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`${profile.id} ${coin.symbol}: ${error instanceof Error ? error.message : String(error)}`);
       continue;
     }
     newSignals += 1;
@@ -357,28 +313,70 @@ export async function runSignalCycle(): Promise<SignalRunResult> {
 
     if (!telegramActive() || sent >= env.TELEGRAM_MAX_SIGNALS_PER_RUN || dailyLeft <= 0) continue;
     try {
-      const messageId = await sendWithChart(coin.symbol, buildSignalMessage(coin), () => buildSwingSignalChart(coin));
+      const messageId = await sendWithChart(coin.symbol, buildSignalMessage(coin, regime.summary), () => buildSwingSignalChart(coin));
       await FqSignal.updateOne({ _id: doc._id }, { telegramMessageId: messageId });
       sent += 1;
       dailyLeft -= 1;
     } catch (error) {
-      errors.push(`Telegram ${coin.symbol}: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`Telegram ${profile.id} ${coin.symbol}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  let scanned = scan.scanned;
-  if (env.DAY_SIGNALS_ENABLED) {
+  return { scanned: scan.scanned, newSignals, sent };
+}
+
+/**
+ * Har bir yoqilgan strategiya alohida tekshiriladi — qaysi biriga mos signal chiqsa,
+ * o'sha strategiya nomi bilan botga yuboriladi. Bitta strategiyadagi xato boshqalarini to'xtatmaydi.
+ */
+export async function runSignalCycle(): Promise<SignalRunResult> {
+  const errors: string[] = [];
+  await syncIndexesOnce();
+
+  const runs: { id: string; run: () => Promise<{ scanned: number; newSignals: number; sent: number }> }[] = [
+    ...enabledFqProfiles().map((profile) => ({ id: profile.label, run: () => runFqSignals(profile, errors) })),
+    ...(env.SMC_4H_SIGNALS_ENABLED ? [{ id: "SMC 4H", run: () => runSmcSignals(errors) }] : []),
+    ...(env.SMC_5M_SIGNALS_ENABLED ? [{ id: "SMC 5M", run: () => runCheckerSignals(errors) }] : []),
+    ...(env.MTF_SIGNALS_ENABLED ? [{ id: MTF_LABEL, run: () => runMtfSignals(errors) }] : []),
+    ...(env.MOMENTUM_SIGNALS_ENABLED
+      ? [
+          {
+            id: "Momentum",
+            run: async () => {
+              const r = await runMomentumRebalance();
+              return { scanned: 0, newSignals: r.rebalanced ? 1 : 0, sent: r.sent ? 1 : 0 };
+            },
+          },
+        ]
+      : []),
+  ];
+
+  let scanned = 0;
+  let newSignals = 0;
+  let sent = 0;
+  for (const { id, run } of runs) {
     try {
-      const day = await runDaySignals(errors);
-      scanned += day.scanned;
-      newSignals += day.newSignals;
-      sent += day.sent;
+      const result = await run();
+      scanned += result.scanned;
+      newSignals += result.newSignals;
+      sent += result.sent;
     } catch (error) {
-      errors.push(`Day trade: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  const updated = await updateOpenSignals(errors);
+  let updated = 0;
+  try {
+    updated += await updatePendingSmc(errors);
+  } catch (error) {
+    errors.push(`SMC pending: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    updated += await updatePendingMtf(errors);
+  } catch (error) {
+    errors.push(`${MTF_LABEL} pending: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  updated += await updateOpenSignals(errors);
 
   return {
     scanned,
@@ -388,59 +386,6 @@ export async function runSignalCycle(): Promise<SignalRunResult> {
     errors,
     ranAt: new Date().toISOString(),
   };
-}
-
-/** Day trade: yopilgan oxirgi 15M shamda Supertrend 1H trend tomonga o'girilgan coinlar. */
-async function runDaySignals(errors: string[]): Promise<{ scanned: number; newSignals: number; sent: number }> {
-  const scan = await runDayScan(env.TELEGRAM_SIGNAL_MARKET, { fresh: true });
-  const fresh = scan.coins.filter(
-    (c) => c.verdict === "enter" && c.flipBarsAgo === 0 && c.signalTime !== null && c.side !== null,
-  );
-  const openSymbols = new Set(
-    (await FqSignal.find({ strategy: "st_day", status: "open" }, { symbol: 1 })).map((d) => d.symbol),
-  );
-
-  let newSignals = 0;
-  let sent = 0;
-  let dailyLeft = env.TELEGRAM_MAX_SIGNALS_PER_DAY - (await sentTodayCount("st_day"));
-
-  for (const coin of fresh) {
-    if (openSymbols.has(coin.symbol)) continue;
-    let doc: FqSignalDoc;
-    try {
-      doc = await FqSignal.create({
-        strategy: "st_day",
-        symbol: coin.symbol,
-        marketType: coin.marketType,
-        side: coin.side as "long" | "short",
-        setup: null,
-        signalTime: new Date(coin.signalTime!),
-        entry: coin.entry,
-        stopLoss: coin.stopLoss,
-        tp1: null,
-        tp2: null,
-        score: 0,
-      });
-    } catch (error) {
-      if (isDuplicateKey(error)) continue;
-      errors.push(`Day ${coin.symbol}: ${error instanceof Error ? error.message : String(error)}`);
-      continue;
-    }
-    newSignals += 1;
-    openSymbols.add(coin.symbol);
-
-    if (!telegramActive() || sent >= env.TELEGRAM_MAX_SIGNALS_PER_RUN || dailyLeft <= 0) continue;
-    try {
-      const messageId = await sendDaySignal(coin);
-      await FqSignal.updateOne({ _id: doc._id }, { telegramMessageId: messageId });
-      sent += 1;
-      dailyLeft -= 1;
-    } catch (error) {
-      errors.push(`Telegram day ${coin.symbol}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
-  return { scanned: scan.scanned, newSignals, sent };
 }
 
 // ───────────── Tarix ─────────────
@@ -471,7 +416,7 @@ export async function getSignalHistory(
   limit: number = 100,
   strategy?: StrategyId,
 ): Promise<SignalsResponse> {
-  const docs = await FqSignal.find(strategy ? strategyFilter(strategy) : {}).sort({ signalTime: -1 }).limit(limit);
+  const docs = await FqSignal.find(strategy ? strategyFilter(strategy) : { strategy: { $nin: [...LEGACY_STRATEGY_IDS] } }).sort({ signalTime: -1 }).limit(limit);
   const signals = docs.map(toRecord);
   const closed = signals.filter((s) => s.resultR !== null);
   const wins = closed.filter((s) => (s.resultR ?? 0) > 0).length;
@@ -501,9 +446,15 @@ export async function sendTestTelegramMessage(): Promise<void> {
     [
       "🔔 <b>FQ Signals — test xabari</b>",
       "Bot ulangan. Signal chiqqanda shu yerga xabar keladi:",
-      "• FQ v3 (swing, 1H) — kirish, stop, TP1/TP2",
-      "• Day trade (Supertrend 15M) — kirish, stop, chiqish flipda",
-      "Natijalar (TP/SL/chiqish) asl xabarga reply sifatida keladi.",
+      "• Swing 1H (FQ v3) — kirish, stop, TP1/TP2",
+      "• Swing 4H (FQ v3 + Fib) — kirish, stop, TP1/TP2",
+      "• SMC 4H — BOS + Fib 0.618 limit order (to'ldi / bekor xabari bilan)",
+      "• SMC 5M — 4H trend + liquidity sweep + zona + 5m CHoCH/BOS, R:R ≥ 2 (6 qoida tekshiruvi)",
+      "• SMC MTF — 4H trend → 1H FVG/OB + sweep → 5m CHoCH, retest limit (to'ldi / bekor xabari bilan)",
+      "• Momentum portfeli — har dushanba long/short savat (market-neutral)",
+      "Barcha signallar bozor rejimi (BTC / TOTAL3 / BTC.D) va yuqori timeframe bilan filtrlanadi.",
+      "SMC signallarida model ehtimoli ko'rsatiladi; har signalga AI izohi reply bo'lib keladi.",
+      "Natijalar (TP/SL) asl xabarga reply sifatida keladi.",
     ].join("\n"),
   );
 }

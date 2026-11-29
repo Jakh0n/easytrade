@@ -227,9 +227,29 @@ export interface EngineProviderStatus {
   note: string | null;
 }
 
+export interface EngineWall {
+  side: "bid" | "ask";
+  price: number;
+  notionalUsd: number;
+  mult: number;
+  distPct: number;
+  status: "new" | "persists" | "eaten" | "pulled";
+  since: number;
+}
+
 export interface EngineMarketState {
   updatedAt: string | null;
   providers: EngineProviderStatus[];
+  books: {
+    symbol: string;
+    time: string;
+    mid: number;
+    coverageBidPct: number;
+    coverageAskPct: number;
+    imbalance: { rangePct: number; usedPct: number; partial: boolean; value: number }[];
+    walls: EngineWall[];
+  }[];
+  wallEvents: { symbol: string; at: string; side: string; price: number; notionalUsd: number; status: string; livedMin: number | null }[];
   btcTrigger: { long: boolean; short: boolean; btc4hPct: number; closeVsEma20Pct: number } | null;
   rsWatchlist: EngineRsWatchEntry[];
 }

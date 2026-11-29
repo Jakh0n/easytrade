@@ -231,6 +231,32 @@ First backtest (180d × 20 coins): absorption **against** the trade = 72 signals
 without), a strong warning. Absorption with the trade: +0.10 R edge (43 trades). Delta divergence "aligned" did
 **worse** (−0.26 R edge, 100 trades), so its +5 is not supported yet.
 
+### A1: order book (`orderbook.ts`, `providers/orderbook-live.ts`, `providers.orderbook`, `dataFactors.orderbook`) — free
+REST depth snapshot (`/fapi/v1/depth`, 1000 levels, weight 20) once a minute for a **watch set**: symbols with a fresh raw
+signal, symbols with an active signal, then the top N by volume. After the first evaluation, those symbols get the book
+attached and are evaluated again, so book factors land on the same signal. Each snapshot is compared with the previous one
+(`EngineBookState`) to tell walls apart: **persists**, **eaten** (price traded through it) or **pulled** (vanished before
+price got there, a possible spoof). Changes are recorded compactly in `EngineWallEvent` (TTL). Raw books are not stored
+(storage). Limits of REST: minute resolution, so fast spoofs are invisible. For BTC, 1000 levels cover only about ±0.2%,
+so imbalance is measured over the covered range and flagged `partial` (`*` on the website). **Not backtestable**: walls are
+recorded from now on. Binance's next-day archive has ±1% depth only, which could back an imbalance backtest later.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `providers.orderbook.depthLimit` | 1000 | Levels per side per snapshot. |
+| `providers.orderbook.maxSymbols` / `alwaysWatchTop` | 10 / 4 | Watch-set cap (≈ 200 weight/min). Top 4 by volume are always watched, for wall history. |
+| `providers.orderbook.ttlMs` | 50 000 | Snapshot cache (one per cron minute). |
+| `imbalanceRangesPct` / `imbalanceThreshold` | [0.5, 1] / 0.2 | (bid − ask) / (bid + ask) notional within ±0.5% / ±1%. Above +0.2 = bid imbalance (the first range is used for points). |
+| `bucketPct` / `wallMult` / `minWallUsd` | 0.05 / 5 / 100 000 | Levels grouped into 0.05% buckets. A wall = bucket > 5× the side's average and ≥ $100k. |
+| `maxWallsPerSide` / `wallMaxDistPct` | 5 / 2 | Strongest 5 walls per side within ±2% of mid. |
+| `persistMinFrac` | 0.5 | Same wall next minute with ≥ 50% of its size = persists. |
+| `imbalanceAlignedPts` / `imbalanceOpposedPts` | +3 / −3 | Any strategy. |
+| `prePumpImbalancePts` | +4 | Extra for Pre-Pump when the imbalance supports it. |
+| `wallAheadAtr` / `wallAheadPts` / `breakoutStrategies` | 1 / −6 / breakout types | Opposing wall within 1 ATR(15m) beyond the entry zone → −6 for Breakout Retest, Session Breakout, Relative Strength, Pre-Pump. |
+| `wallBehindAtr` / `wallBehindPts` | 0.5 / +4 | A persisting wall just behind the zone (support for a long). |
+| `sweepWallAtr` / `sweepWallPts` | 0.3 / +5 | Liquidity Sweep: the swept level (≈ stop) sits on a wall. |
+| `eventRetentionDays` | 30 | Wall events kept 30 days. |
+
 ### shared
 | Key | Default | Meaning |
 |---|---|---|

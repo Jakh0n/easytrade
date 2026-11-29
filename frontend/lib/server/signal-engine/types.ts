@@ -32,6 +32,13 @@ export interface MarketData {
   volume24hUsd: number;
   /** BTC 1H closed candles — BTC filter and relative strength. */
   btc1h: Candle[];
+  /** Optional data from Part-A providers (absent = provider off / failed → factor skipped). */
+  extra?: ProviderData;
+}
+
+/** Live-only (or archive-backed) data attached per symbol by the providers layer. */
+export interface ProviderData {
+  book?: import("./orderbook").BookAnalysis;
 }
 
 /** What a strategy's `evaluate` receives: raw data plus indicators computed once per symbol. */

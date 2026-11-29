@@ -2,7 +2,7 @@
  * Data provider catalogue — what each source is, what it costs, where its key lives and whether
  * history exists for the backtest. Shown on the website (provider health panel).
  */
-export type ProviderId = "orderflow";
+export type ProviderId = "orderflow" | "orderbook";
 
 export interface ProviderInfo {
   id: ProviderId;
@@ -21,6 +21,13 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
     cost: "free",
     envKey: null,
     backtest: "yes — kline taker volume (5m/15m)",
+  },
+  orderbook: {
+    id: "orderbook",
+    label: "Order book (imbalance / walls)",
+    cost: "free",
+    envKey: null,
+    backtest: "no — walls are recorded from now on (Binance archive has ±1% depth only)",
   },
 };
 

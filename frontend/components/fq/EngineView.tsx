@@ -302,6 +302,70 @@ function ProvidersPanel() {
   );
 }
 
+const usd = (x: number) => (x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : `$${Math.round(x / 1e3)}k`);
+
+function OrderBookPanel() {
+  const market = useEngineMarket();
+  const books = market.data?.books ?? [];
+  const events = market.data?.wallEvents ?? [];
+  if (!books.length && !events.length) return null;
+  return (
+    <Panel title="Order book: imbalance va devorlar" bodyClassName="p-0">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Kuzatilayotgan coinlar order book holati</caption>
+          <thead className="border-b border-border text-xs text-muted-foreground">
+            <tr>
+              <th scope="col" className="px-3 py-2 text-left font-medium">Coin</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Imbalance</th>
+              <th scope="col" className="px-3 py-2 text-left font-medium">Bid devorlar</th>
+              <th scope="col" className="px-3 py-2 text-left font-medium">Ask devorlar</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {books.map((b) => {
+              const imb = b.imbalance[0];
+              const wallText = (side: "bid" | "ask") =>
+                b.walls
+                  .filter((w) => w.side === side)
+                  .slice(0, 3)
+                  .map((w) => `${formatPrice(w.price)} ${usd(w.notionalUsd)}${w.status === "persists" ? " ✓" : ""}`)
+                  .join(" · ") || "—";
+              return (
+                <tr key={b.symbol} className="hover:bg-muted/40">
+                  <td className="px-3 py-2 font-medium">{pairLabel(b.symbol)}</td>
+                  <td
+                    className={cn("num px-3 py-2 text-right", imb ? rTone(imb.value) : "")}
+                    title={imb ? `±${imb.usedPct.toFixed(2)}% oralig'ida${imb.partial ? " (kitob shu qadar chuqur)" : ""}` : ""}
+                  >
+                    {imb ? `${imb.value >= 0 ? "+" : ""}${(imb.value * 100).toFixed(0)}%${imb.partial ? "*" : ""}` : "—"}
+                  </td>
+                  <td className="num px-3 py-2 text-xs text-long">{wallText("bid")}</td>
+                  <td className="num px-3 py-2 text-xs text-short">{wallText("ask")}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {events.length > 0 && (
+        <div className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">So&apos;nggi 3 soat: </span>
+          {events.slice(0, 8).map((e, i) => (
+            <span key={`${e.symbol}-${e.at}-${i}`} className="mr-3 inline-block">
+              {pairLabel(e.symbol)} {e.side} {formatPrice(e.price)} {usd(e.notionalUsd)} — {e.status === "eaten" ? "yeyildi" : "olib qo'yildi (spoof?)"}
+            </span>
+          ))}
+        </div>
+      )}
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        ✓ = devor oldingi daqiqadan beri turibdi. * = REST kitob ±0.5% gacha yetmadi (katta coinlarda), imbalance yetgan oraliqda hisoblangan.
+        Daqiqalik snapshot: tez spoof ko&apos;rinmaydi.
+      </p>
+    </Panel>
+  );
+}
+
 function FactorStatsPanel({ data }: { data: EngineStatsResponse }) {
   if (!data.factorStats.length) return null;
   return (
@@ -428,6 +492,7 @@ export function EngineView() {
       {data && <AgreementPanel data={data} />}
       <RsWatchlistPanel />
       <ProvidersPanel />
+      <OrderBookPanel />
       {data && <FactorStatsPanel data={data} />}
 
       {data && (

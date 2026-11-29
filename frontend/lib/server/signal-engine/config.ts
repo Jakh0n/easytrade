@@ -360,6 +360,12 @@ export const ENGINE_CONFIG = {
     staleMin: 10,
     /** A2: CVD / absorption / delta divergence from kline taker volume — free, no extra requests. */
     orderflow: { enabled: true },
+    /**
+     * A1: REST depth snapshot (Binance futures /fapi/v1/depth) — free. Weight 20 per 1000-level call,
+     * so only a watch set is fetched each run: symbols with a fresh raw signal, symbols with an active
+     * signal, plus the top `alwaysWatchTop` by volume (for wall history), max `maxSymbols`.
+     */
+    orderbook: { enabled: true, depthLimit: 1000, maxSymbols: 10, alwaysWatchTop: 4, ttlMs: 50_000 },
   },
 
   /** Confidence points from the new data sources — factors only, never hard filters. */
@@ -383,6 +389,40 @@ export const ENGINE_CONFIG = {
       absorptionOpposedPts: -8,
       divergenceAlignedPts: 5,
       divergenceOpposedPts: -5,
+    },
+
+    orderbook: {
+      /** Imbalance ranges around mid (%). Measured over min(range, snapshot coverage). */
+      imbalanceRangesPct: [0.5, 1] as number[],
+      /** |imbalance| above this = a bid (or ask) imbalance (−1…1 scale). Uses the first range. */
+      imbalanceThreshold: 0.2,
+      /** Wall detection: levels grouped into buckets of bucketPct % of price… */
+      bucketPct: 0.05,
+      /** …a wall = bucket notional > wallMult × the side's average bucket, and ≥ minWallUsd. */
+      wallMult: 5,
+      minWallUsd: 100_000,
+      maxWallsPerSide: 5,
+      /** Ignore levels farther than this from mid (%). */
+      wallMaxDistPct: 2,
+      /** Same wall next run with ≥ this fraction of its size = "persists". */
+      persistMinFrac: 0.5,
+      /** Points: imbalance on the trade's side / against it. */
+      imbalanceAlignedPts: 3,
+      imbalanceOpposedPts: -3,
+      /** Pre-Pump: extra points when the bid (ask) imbalance supports the pump (dump). */
+      prePumpImbalancePts: 4,
+      /** Opposing wall between entry and entry + wallAheadAtr × ATR(15m) in the trade direction (breakout-type strategies). */
+      wallAheadAtr: 1,
+      wallAheadPts: -6,
+      breakoutStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump"] as string[],
+      /** Supporting wall within wallBehindAtr × ATR(15m) below a long's zone (above a short's). Persisting walls only. */
+      wallBehindAtr: 0.5,
+      wallBehindPts: 4,
+      /** Liquidity Sweep: a wall within sweepWallAtr × ATR(15m) of the swept level. */
+      sweepWallAtr: 0.3,
+      sweepWallPts: 5,
+      /** Wall events (new / eaten / pulled) are kept this many days (Mongo TTL). */
+      eventRetentionDays: 30,
     },
   },
 

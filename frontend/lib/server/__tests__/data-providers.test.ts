@@ -135,3 +135,75 @@ describe("factor stats", () => {
     expect(s!.edgeR).toBeCloseTo(3);
   });
 });
+
+// ───────────── A1 order book ─────────────
+import { analyzeBook, pickBookSymbols, wallBetween, type DepthSnapshot } from "../signal-engine/orderbook";
+
+const ob = cfg.dataFactors.orderbook;
+
+/** Mid 100, 0.01 ticks, 200 levels per side of 1 000 USD notional (10 qty), plus optional walls. */
+function depth(walls: { side: "bid" | "ask"; price: number; usd: number }[] = [], tilt = 1): DepthSnapshot {
+  const bids: [number, number][] = Array.from({ length: 200 }, (_, i) => [Number((99.99 - i * 0.01).toFixed(2)), (10 * tilt)]);
+  const asks: [number, number][] = Array.from({ length: 200 }, (_, i) => [Number((100.01 + i * 0.01).toFixed(2)), 10]);
+  for (const w of walls) {
+    const list = w.side === "bid" ? bids : asks;
+    const lv = list.find((l) => l[0] === w.price)!;
+    lv[1] += w.usd / w.price;
+  }
+  return { time: 1_000_000, bids, asks };
+}
+
+describe("order book (A1)", () => {
+  const traded = { low: 99.95, high: 100.05 };
+
+  it("measures imbalance over the covered range and flags partial coverage", () => {
+    const a = analyzeBook(depth([], 3), [], traded, ob)!;
+    expect(a.imbalance[0]!.value).toBeCloseTo(0.5, 1); // bids 3× asks (price-weighted notional)
+    expect(a.imbalance[1]!.partial).toBe(false); // 200 ticks of 0.01 reach ±2%
+    const short = depth([], 3);
+    const thin = analyzeBook({ ...short, bids: short.bids.slice(0, 30), asks: short.asks.slice(0, 30) }, [], traded, ob)!;
+    expect(thin.imbalance[0]!.partial).toBe(true); // only ±0.3% covered
+    expect(thin.imbalance[0]!.usedPct).toBeCloseTo(0.3, 1);
+  });
+
+  it("finds walls and tracks persists / eaten / pulled", () => {
+    const first = analyzeBook(depth([{ side: "ask", price: 100.5, usd: 300_000 }, { side: "bid", price: 99.6, usd: 300_000 }]), [], traded, ob)!;
+    expect(first.walls.map((w) => `${w.side}@${w.price}:${w.status}`).sort()).toEqual(["ask@100.5:new", "bid@99.6:new"]);
+    const second = analyzeBook({ ...depth([{ side: "ask", price: 100.5, usd: 280_000 }]), time: 1_060_000 }, first.walls, traded, ob)!;
+    expect(second.walls.find((w) => w.side === "ask")!.status).toBe("persists");
+    expect(second.walls.find((w) => w.side === "ask")!.since).toBe(1_000_000);
+    expect(second.gone.map((w) => `${w.side}:${w.status}`)).toEqual(["bid:pulled"]); // price never reached 99.6
+    const eaten = analyzeBook(depth(), second.walls, { low: 99.9, high: 100.6 }, ob)!;
+    expect(eaten.gone.map((w) => w.status)).toEqual(["eaten"]);
+    expect(wallBetween(first, "ask", 100.2, 100.8)?.price).toBe(100.5);
+  });
+
+  it("picks the watch set: fresh signals, active, then top volume, capped", () => {
+    const top = Array.from({ length: 20 }, (_, i) => `S${i}USDT`);
+    const out = pickBookSymbols(["XUSDT"], ["S3USDT", "YUSDT"], top, cfg);
+    expect(out.slice(0, 3)).toEqual(["XUSDT", "S3USDT", "YUSDT"]);
+    expect(out.length).toBeLessThanOrEqual(cfg.providers.orderbook.maxSymbols);
+    expect(out).toContain("S0USDT");
+  });
+});
+
+describe("order book factors", () => {
+  beforeEach(() => resetIndicatorMemo());
+  const base = withWindow(Array.from({ length: 3 }, () => c(0, 100, 100.2, 99.8, 100, 100, 50)));
+
+  it("penalises a breakout with an opposing wall right ahead and rewards bid imbalance", () => {
+    const book = analyzeBook(depth([{ side: "ask", price: 100.7, usd: 500_000 }], 3), [], { low: 99.9, high: 100.1 }, ob)!;
+    const d = { ...md(base), extra: { book } };
+    const s = { ...sig("long"), strategy: "breakout_retest" as const, entryZoneLow: 99.9, entryZoneHigh: 100.1 };
+    const r = dataFactors(s, d, computeIndicators(d, cfg), cfg);
+    expect(r.factors.df_wall_ahead).toBe(true);
+    expect(r.factors.df_book_imbalance_aligned).toBe(true);
+    expect(r.points).toBe(ob.wallAheadPts + ob.imbalanceAlignedPts);
+  });
+
+  it("no book → no book factors", () => {
+    const d = md(base);
+    const r = dataFactors(sig("long"), d, computeIndicators(d, cfg), cfg);
+    expect(r.factors.df_book_imbalance).toBeUndefined();
+  });
+});

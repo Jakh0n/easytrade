@@ -22,6 +22,7 @@ import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
 import { buildMarketContext } from "./context";
 import { loadProviderStatuses, saveMarketState, saveProviderStatuses } from "./market-state";
+import { loadBooks, pickBookSymbols } from "./providers/orderbook-live";
 import { ProviderRun } from "./providers/runtime";
 import { decide, evaluateSymbol } from "./pipeline";
 import { runRiskLive, type LiveRiskResult } from "./risk/live";
@@ -417,6 +418,21 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
   const ctx = buildMarketContext(data, cfg, now);
   if (!ctx.btc15m.length) errors.push("context: BTCUSDT missing from universe — cross-symbol strategies silent");
   const evals = data.map((d) => evaluateSymbol(d, cfg, ctx));
+
+  // A1 order book: second pass for the watch set (fresh signals first). A missing book = no book factors.
+  try {
+    const activeSymbols = (await EngineSignal.distinct("symbol", { sent: true, status: { $in: ["pending", "open", "tp1"] } })) as string[];
+    const watch = pickBookSymbols(evals.filter((e) => e.signals.length).map((e) => e.symbol), activeSymbols, data.map((d) => d.symbol), cfg);
+    const books = await loadBooks(providers, watch, data, cfg, now, errors);
+    for (let i = 0; i < data.length; i++) {
+      const book = books.get(data[i]!.symbol);
+      if (!book) continue;
+      data[i] = { ...data[i]!, extra: { ...data[i]!.extra, book } };
+      if (evals[i]!.signals.length) evals[i] = evaluateSymbol(data[i]!, cfg, ctx);
+    }
+  } catch (error) {
+    errors.push(`orderbook: ${error instanceof Error ? error.message : String(error)}`);
+  }
   await saveMarketState(ctx).catch((e: unknown) => errors.push(`market state: ${e instanceof Error ? e.message : String(e)}`));
   for (const ev of evals) errors.push(...ev.errors);
 

@@ -1,5 +1,7 @@
 /** Live persistence of the MarketContext for the website (/engine market panels). */
+import { EngineBookState, EngineWallEvent, type EngineBookStateDoc, type EngineWallEventDoc } from "../models/EngineBook";
 import { EngineMarketStateModel } from "../models/EngineMarketState";
+import type { ImbalanceAt, Wall } from "./orderbook";
 import type { ProviderStatus } from "./providers/runtime";
 import type { BtcTriggerState, MarketContext, RsWatchEntry } from "./types";
 
@@ -23,19 +25,66 @@ export async function saveProviderStatuses(statuses: ProviderStatus[]): Promise<
   await EngineMarketStateModel.updateOne({ key: KEY }, { $set: { providers: statuses } }, { upsert: true });
 }
 
+export interface BookStateRecord {
+  symbol: string;
+  time: string;
+  mid: number;
+  coverageBidPct: number;
+  coverageAskPct: number;
+  imbalance: ImbalanceAt[];
+  walls: Wall[];
+}
+
+export interface WallEventRecord {
+  symbol: string;
+  at: string;
+  side: string;
+  price: number;
+  notionalUsd: number;
+  status: string;
+  livedMin: number | null;
+}
+
 export interface MarketStateResponse {
   updatedAt: string | null;
   providers: ProviderStatus[];
+  books: BookStateRecord[];
+  wallEvents: WallEventRecord[];
   btcTrigger: BtcTriggerState | null;
   rsWatchlist: RsWatchEntry[];
 }
 
 export async function getMarketState(): Promise<MarketStateResponse> {
-  const doc = await EngineMarketStateModel.findOne({ key: KEY }).lean();
   const now = Date.now();
+  const [doc, books, events] = await Promise.all([
+    EngineMarketStateModel.findOne({ key: KEY }).lean(),
+    EngineBookState.find({ time: { $gte: new Date(now - 15 * 60_000) } }).lean<EngineBookStateDoc[]>(),
+    EngineWallEvent.find({ at: { $gte: new Date(now - 3 * 3_600_000) }, status: { $in: ["eaten", "pulled"] } })
+      .sort({ at: -1 })
+      .limit(30)
+      .lean<EngineWallEventDoc[]>(),
+  ]);
   return {
     updatedAt: doc?.updatedAt ? doc.updatedAt.toISOString() : null,
     providers: (doc?.providers as ProviderStatus[] | undefined) ?? [],
+    books: books.map((b) => ({
+      symbol: b.symbol,
+      time: b.time.toISOString(),
+      mid: b.mid ?? 0,
+      coverageBidPct: b.coverageBidPct ?? 0,
+      coverageAskPct: b.coverageAskPct ?? 0,
+      imbalance: (b.imbalance as ImbalanceAt[]) ?? [],
+      walls: (b.walls as Wall[]) ?? [],
+    })),
+    wallEvents: events.map((e) => ({
+      symbol: e.symbol,
+      at: e.at.toISOString(),
+      side: e.side,
+      price: e.price ?? 0,
+      notionalUsd: e.notionalUsd ?? 0,
+      status: e.status,
+      livedMin: e.livedMin ?? null,
+    })),
     btcTrigger: (doc?.btcTrigger as BtcTriggerState | null) ?? null,
     rsWatchlist: ((doc?.rsWatchlist as RsWatchEntry[] | undefined) ?? []).filter((e) => e.expiresAt > now),
   };

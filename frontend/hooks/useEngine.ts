@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { fetchEngineSignals, fetchEngineStats, runEngineNow, updateEngineStrategies } from "@/lib/api";
+import { fetchEngineMarket, fetchEngineSignals, fetchEngineStats, runEngineNow, updateEngineStrategies } from "@/lib/api";
 
 export function useEngineStats(days: number) {
   return useQuery({
@@ -37,5 +37,14 @@ export function useUpdateEngineStrategies() {
   return useMutation({
     mutationFn: updateEngineStrategies,
     onSuccess: () => void client.invalidateQueries({ queryKey: ["engine-stats"] }),
+  });
+}
+
+export function useEngineMarket() {
+  return useQuery({
+    queryKey: ["engine-market"],
+    queryFn: fetchEngineMarket,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
 }

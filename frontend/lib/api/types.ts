@@ -25,7 +25,8 @@ export type EngineStrategyId =
   | "funding_squeeze"
   | "liquidity_sweep"
   | "breakout_retest"
-  | "session_breakout";
+  | "session_breakout"
+  | "relative_strength";
 
 export interface EngineStrategySummary {
   signals: number;
@@ -195,4 +196,23 @@ export interface RiskOverview {
     newsBeforeMin: number;
     newsAfterMin: number;
   };
+}
+
+export interface EngineRsWatchEntry {
+  symbol: string;
+  side: "long" | "short";
+  addedAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
+  rs4h: number;
+  rs24h: number;
+  btc4hAtSeen: number;
+  score: number;
+  eligible: boolean;
+}
+
+export interface EngineMarketState {
+  updatedAt: string | null;
+  btcTrigger: { long: boolean; short: boolean; btc4hPct: number; closeVsEma20Pct: number } | null;
+  rsWatchlist: EngineRsWatchEntry[];
 }

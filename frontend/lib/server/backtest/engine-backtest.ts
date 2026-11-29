@@ -8,6 +8,7 @@
 import { SignalBook, applyDecisions } from "../signal-engine/book";
 import type { EngineConfig } from "../signal-engine/config";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "../signal-engine/lifecycle";
+import { buildMarketContext } from "../signal-engine/context";
 import { decide, evaluateSymbol } from "../signal-engine/pipeline";
 import type { TradeRow } from "../signal-engine/stats";
 import type { BookEntry, Decision, MarketData, OiPoint } from "../signal-engine/types";
@@ -155,11 +156,16 @@ export function runEngineBacktest(
     }
     if (steps % 96 === 0) book.prune(t);
 
-    const evals = [];
+    const snaps: MarketData[] = [];
     for (const h of histories) {
       const snap = snapshotAt(h, btc1h, t, cfg);
-      if (!snap || snap.volume24hUsd < cfg.universe.minQuoteVolumeUsd) continue;
-      const ev = evaluateSymbol(snap, cfg);
+      if (snap && snap.volume24hUsd >= cfg.universe.minQuoteVolumeUsd) snaps.push(snap);
+    }
+    // Cross-symbol context from the same closed-candle snapshots (live builds it identically).
+    const ctx = buildMarketContext(snaps, cfg, t);
+    const evals = [];
+    for (const snap of snaps) {
+      const ev = evaluateSymbol(snap, cfg, ctx);
       regimeBars[ev.regime.regime] = (regimeBars[ev.regime.regime] ?? 0) + 1;
       evals.push(ev);
     }

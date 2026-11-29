@@ -1,0 +1,23 @@
+import mongoose, { Schema, model, type InferSchemaType } from "mongoose";
+
+/**
+ * Singleton (key "engine"): latest cross-symbol market view saved by each live run, for the website.
+ *   rsWatchlist — Relative Strength watchlist (strategy 7)
+ *   btcTrigger  — BTC 15m stabilisation state
+ * Later strategies add their own fields (sector heatmap, liquidation monitor).
+ */
+const engineMarketStateSchema = new Schema(
+  {
+    key: { type: String, required: true, unique: true },
+    rsWatchlist: { type: Schema.Types.Mixed, default: [] },
+    btcTrigger: { type: Schema.Types.Mixed, default: null },
+    updatedAt: { type: Date, default: () => new Date() },
+  },
+  { timestamps: false, minimize: false },
+);
+
+export type EngineMarketStateDoc = InferSchemaType<typeof engineMarketStateSchema> & { _id: mongoose.Types.ObjectId };
+
+export const EngineMarketStateModel =
+  (mongoose.models.EngineMarketState as mongoose.Model<EngineMarketStateDoc> | undefined) ??
+  model<EngineMarketStateDoc>("EngineMarketState", engineMarketStateSchema);

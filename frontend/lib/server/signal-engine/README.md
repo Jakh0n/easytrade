@@ -167,6 +167,29 @@ It runs old-only vs old + that strategy and prints the strategy's numbers, agree
 Routing: TREND and RANGE (not HIGH_VOL). Note that many Asia ranges are tight. The stop is then small
 vs fees, so the existing `antiLate.maxCostR` filter rejects about 3 of 4 raw breakouts.
 
+### MarketContext (cross-symbol)
+`context.ts` builds one `MarketContext` per cycle from all symbols' closed-candle snapshots (live and
+backtest identical). Strategies get it as `input.ctx`. Live saves a copy to `EngineMarketState` for the website
+(`GET /api/engine/market`). BTCUSDT must be in the universe. If it isn't, cross-symbol strategies stay
+silent and the run result reports it.
+
+### strategies.relative_strength (7)
+| Key | Default | Meaning |
+|---|---|---|
+| `rsShortHours` / `rsLongHours` | 4 / 24 | RS = symbol % return − BTC % return over 4h and 24h (15m closes). |
+| `btcMovePct` / `rsMinPct` | 2 / 3 | Watchlist LONG when BTC 4h < −2% and RS 4h > +3%. SHORT: BTC 4h > +2% and RS 4h < −3%. |
+| `watchHours` | 12 | Entry stays 12h after the last 15m close where the condition held. Rebuilt from candles each cycle (no hidden state). |
+| `rsLongWeight` / `topN` | 0.5 / 3 | Score = RS 4h + 0.5 × RS 24h. Only the top 3 per side may trigger. |
+| `btcSwingPivot` / `btcSwingLookback` | 2 / 32 | BTC "higher low" = last 15m swing low (2-bar pivot) above the previous one, within 32 bars. Short: lower high. |
+| `btcEma` / `reclaimBars` | 20 / 4 | BTC closes above EMA20 after a close below it in the last 4 bars ("reclaim"). Short: closes below after being above. |
+| `rangeBars` | 16 | Symbol trigger: last 15m close breaks the high (low) of the previous 16 bars, and the previous close had not. |
+| `entryZoneAtr` | 0.3 | Limit zone from the trigger close back 0.3 ATR(15m). |
+| `slAtr` / `minSlAtr` | 0.2 / 0.7 | SL = range midpoint ∓ 0.2 ATR, at least 0.7 ATR(15m) from entry. *(Not in the spec; my choice.)* |
+| `tp1R` / `tp2R` | 1.2 / 2.5 | TPs in R. *(Not in the spec; my choice.)* |
+| `baseConfidence` / `rsBonusPerPct` / `rsBonusMax` | 55 / 2 / 10 | +2 per 1% of RS above 3%, max +10. |
+
+Routing: TREND, RANGE and HIGH_VOL. The website `/engine` shows the live watchlist and the BTC trigger state.
+
 ### shared
 | Key | Default | Meaning |
 |---|---|---|

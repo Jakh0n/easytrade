@@ -20,6 +20,8 @@ import { SignalBook, applyDecisions, rawKey } from "./book";
 import { ENGINE_CONFIG, type EngineConfig, type StrategyName } from "./config";
 import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
+import { buildMarketContext } from "./context";
+import { saveMarketState } from "./market-state";
 import { decide, evaluateSymbol } from "./pipeline";
 import { runRiskLive, type LiveRiskResult } from "./risk/live";
 import { liveConfig } from "./settings";
@@ -407,7 +409,10 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
   const { data, errors: dataErrors } = await loadLiveMarketData(universe, cfg, now);
   errors.push(...dataErrors);
 
-  const evals = data.map((d) => evaluateSymbol(d, cfg));
+  const ctx = buildMarketContext(data, cfg, now);
+  if (!ctx.btc15m.length) errors.push("context: BTCUSDT missing from universe — cross-symbol strategies silent");
+  const evals = data.map((d) => evaluateSymbol(d, cfg, ctx));
+  await saveMarketState(ctx).catch((e: unknown) => errors.push(`market state: ${e instanceof Error ? e.message : String(e)}`));
   for (const ev of evals) errors.push(...ev.errors);
 
   const book = await hydrateBook(cfg, now);

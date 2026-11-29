@@ -14,7 +14,7 @@ import { computeIndicators, last } from "./indicators";
 import { detectRegime, strategiesFor, type RegimeInfo } from "./regime";
 import { STRATEGIES } from "./strategies";
 import { sign } from "./strategies/helpers";
-import type { Decision, DecisionStatus, Direction, FactorValue, GroupedSignal, MarketData, Signal } from "./types";
+import type { Decision, DecisionStatus, Direction, FactorValue, GroupedSignal, MarketContext, MarketData, Signal } from "./types";
 
 export interface SymbolEvaluation {
   symbol: string;
@@ -35,11 +35,11 @@ function widenStops(sig: Signal, mult: number): Signal {
   return { ...sig, stopLoss: scale(sig.stopLoss), tp1: scale(sig.tp1), tp2: scale(sig.tp2) };
 }
 
-export function evaluateSymbol(data: MarketData, cfg: EngineConfig): SymbolEvaluation {
+export function evaluateSymbol(data: MarketData, cfg: EngineConfig, ctx?: MarketContext): SymbolEvaluation {
   const ind = computeIndicators(data, cfg);
   const regime = detectRegime(data.c4h, ind.h4, cfg);
   const ran = strategiesFor(regime.regime, cfg);
-  const input = { data, ind, regime: regime.regime, cfg };
+  const input = { data, ind, regime: regime.regime, cfg, ctx };
   const signals: Signal[] = [];
   const errors: string[] = [];
 

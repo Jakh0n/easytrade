@@ -40,6 +40,45 @@ export interface StrategyInput {
   ind: Indicators;
   regime: Regime;
   cfg: EngineConfig;
+  /** Cross-symbol view of the same cycle (BTC 15m, RS watchlist, …). Absent → cross-symbol strategies stay silent. */
+  ctx?: MarketContext;
+}
+
+/** Relative-strength watchlist entry (strategy 7). */
+export interface RsWatchEntry {
+  symbol: string;
+  /** long = strong while BTC fell; short = weak while BTC rose. */
+  side: Direction;
+  /** First / last 15m close in the last `watchHours` where the condition held. */
+  addedAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
+  /** Current values (%). */
+  rs4h: number;
+  rs24h: number;
+  /** BTC 4h return (%) when last seen on the list. */
+  btc4hAtSeen: number;
+  /** Ranking score (higher = stronger for its side). */
+  score: number;
+  /** Among the top `topN` of its side right now. */
+  eligible: boolean;
+}
+
+export interface BtcTriggerState {
+  /** BTC 15m higher low + reclaimed EMA20 (long trigger for strong alts). */
+  long: boolean;
+  /** BTC 15m lower high + lost EMA20 (short trigger for weak alts). */
+  short: boolean;
+  btc4hPct: number;
+  closeVsEma20Pct: number;
+}
+
+/** Built once per cycle from every symbol's MarketData — pure, same in live and backtest. */
+export interface MarketContext {
+  now: number;
+  btc15m: Candle[];
+  btcTrigger: BtcTriggerState | null;
+  rsWatchlist: RsWatchEntry[];
 }
 
 export type FactorValue = number | boolean | string | null;

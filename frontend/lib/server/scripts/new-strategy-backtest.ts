@@ -83,10 +83,15 @@ async function main(): Promise<void> {
   console.log(line("all", mine ?? summarize([])));
   for (const [regime, s] of Object.entries(ws.byStrategyRegime[strategy!] ?? {})) console.log(line(`  ${regime}`, s));
   const ownRows = withNew.trades.filter((t) => t.kind === "entry" && t.strategies.includes(strategy!));
+  // Optional per-strategy breakdown by one of its own factors.
+  const FACTOR_SPLIT: Partial<Record<StrategyName, string>> = { session_breakout: "sb_session" };
+  const splitKey = FACTOR_SPLIT[strategy!];
   const byFactor: Record<string, typeof ownRows> = {};
-  for (const t of ownRows) {
-    const key = t.features.sb_session != null ? `session ${String(t.features.sb_session)}` : "joined a group later";
-    (byFactor[key] ??= []).push(t);
+  if (splitKey) {
+    for (const t of ownRows) {
+      const key = t.features[splitKey] != null ? `${splitKey} ${String(t.features[splitKey])}` : "joined a group later";
+      (byFactor[key] ??= []).push(t);
+    }
   }
   for (const [k, rows] of Object.entries(byFactor)) console.log(line(`  ${k}`, summarize(rows)));
   const longs = ownRows.filter((t) => t.direction === "long");

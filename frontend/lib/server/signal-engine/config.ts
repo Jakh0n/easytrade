@@ -20,7 +20,8 @@ export type StrategyName =
   | "liquidity_sweep"
   | "breakout_retest"
   // ── added Nov 2026 (isNew: true in their config blocks) ──
-  | "session_breakout";
+  | "session_breakout"
+  | "relative_strength";
 
 export type Regime = "TREND" | "RANGE" | "HIGH_VOL";
 
@@ -31,6 +32,7 @@ export const STRATEGY_LABELS: Record<StrategyName, string> = {
   liquidity_sweep: "Liquidity Sweep",
   breakout_retest: "Breakout Retest",
   session_breakout: "Session Breakout",
+  relative_strength: "Relative Strength",
 };
 
 /** Strategy config fields every block may have (old blocks omit the optional ones). */
@@ -90,9 +92,9 @@ export const ENGINE_CONFIG = {
   /** Which strategies may run in each regime. A strategy also needs `enabled: true` below. */
   routing: {
     // Old strategies first (unchanged), new ones appended.
-    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump", "session_breakout"],
-    RANGE: ["liquidity_sweep", "pre_pump", "funding_squeeze", "session_breakout"],
-    HIGH_VOL: ["liquidity_sweep", "funding_squeeze"],
+    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump", "session_breakout", "relative_strength"],
+    RANGE: ["liquidity_sweep", "pre_pump", "funding_squeeze", "session_breakout", "relative_strength"],
+    HIGH_VOL: ["liquidity_sweep", "funding_squeeze", "relative_strength"],
   } as Record<Regime, StrategyName[]>,
 
   /** Rules for strategies marked `isNew: true`. */
@@ -285,6 +287,41 @@ export const ENGINE_CONFIG = {
       baseConfidence: 55,
       /** + up to this many confidence points for volume above volMult (2 pts per 0.5x). */
       volBonusMax: 10,
+    },
+
+    relative_strength: {
+      enabled: true,
+      isNew: true,
+      /** RS = symbol return − BTC return (%), measured on 15m closes over these windows. */
+      rsShortHours: 4,
+      rsLongHours: 24,
+      /** Watchlist LONG: BTC 4h return < −btcMovePct while symbol RS 4h > +rsMinPct. SHORT: mirror (BTC up, RS < −rsMinPct). */
+      btcMovePct: 2,
+      rsMinPct: 3,
+      /** A watchlist entry lives this long after the last 15m close where the condition held. */
+      watchHours: 12,
+      /** Ranking score = RS 4h + rsLongWeight × RS 24h (sign flipped for shorts). Only the top `topN` per side may trigger. */
+      rsLongWeight: 0.5,
+      topN: 3,
+      /** BTC stabilisation (LONG trigger): last BTC 15m swing low (pivot `btcSwingPivot`) higher than the one before, within `btcSwingLookback` bars… */
+      btcSwingPivot: 2,
+      btcSwingLookback: 32,
+      /** …and BTC closes above EMA(btcEma) after closing below it within the last `reclaimBars` bars. SHORT: lower high + lost EMA. */
+      btcEma: 20,
+      reclaimBars: 4,
+      /** Symbol trigger: last 15m close breaks the high (low) of the previous `rangeBars` 15m bars (fresh break). */
+      rangeBars: 16,
+      /** Entry zone: close → close ∓ entryZoneAtr × ATR(15m). */
+      entryZoneAtr: 0.3,
+      /** SL = range midpoint ∓ slAtr × ATR(15m), but at least minSlAtr × ATR(15m) from the entry midpoint. */
+      slAtr: 0.2,
+      minSlAtr: 0.7,
+      tp1R: 1.2,
+      tp2R: 2.5,
+      baseConfidence: 55,
+      /** + this many points per 1% of RS 4h above rsMinPct, capped at rsBonusMax. */
+      rsBonusPerPct: 2,
+      rsBonusMax: 10,
     },
   },
 

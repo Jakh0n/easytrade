@@ -6,7 +6,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useEngineSignals, useEngineStats, useRunEngine, useUpdateEngineStrategies } from "@/hooks/useEngine";
+import { useEngineMarket, useEngineSignals, useEngineStats, useRunEngine, useUpdateEngineStrategies } from "@/hooks/useEngine";
 import { ApiError, type EngineStatsResponse, type EngineStrategySummary, type EngineStrategyId } from "@/lib/api";
 import { formatDate, formatPrice } from "@/lib/format";
 import { pairLabel, signed } from "@/lib/fq";
@@ -20,6 +20,7 @@ const STRATEGY_LABEL: Record<EngineStrategyId, string> = {
   liquidity_sweep: "Liquidity Sweep",
   breakout_retest: "Breakout Retest",
   session_breakout: "Session Breakout",
+  relative_strength: "Relative Strength",
 };
 
 const DAY_OPTIONS = [
@@ -191,6 +192,70 @@ function AgreementPanel({ data }: { data: EngineStatsResponse }) {
   );
 }
 
+const pctText = (x: number) => (Number.isFinite(x) ? `${x >= 0 ? "+" : ""}${x.toFixed(1)}%` : "—");
+const hoursLeft = (t: number) => Math.max(0, (t - Date.now()) / 3_600_000);
+
+function RsWatchlistPanel() {
+  const market = useEngineMarket();
+  const m = market.data;
+  const btc = m?.btcTrigger;
+  return (
+    <Panel
+      title="🆕 RS watchlist (Relative Strength)"
+      action={
+        btc ? (
+          <span className="text-xs text-muted-foreground">
+            BTC 4h {pctText(btc.btc4hPct)} · EMA20 {pctText(btc.closeVsEma20Pct)} ·{" "}
+            {btc.long ? <Tag tone="long">BTC barqarorlashdi</Tag> : btc.short ? <Tag tone="short">BTC rad etildi</Tag> : "trigger yo'q"}
+          </span>
+        ) : null
+      }
+      bodyClassName="p-0"
+    >
+      {market.isLoading ? (
+        <div className="space-y-2 p-4">{Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-8" />)}</div>
+      ) : m && m.rsWatchlist.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <caption className="sr-only">BTC ga nisbatan kuchli yoki kuchsiz coinlar</caption>
+            <thead className="border-b border-border text-xs text-muted-foreground">
+              <tr>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Coin</th>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Tomon</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">RS 4h</th>
+                <th scope="col" className="hidden px-3 py-2 text-right font-medium sm:table-cell">RS 24h</th>
+                <th scope="col" className="hidden px-3 py-2 text-right font-medium md:table-cell">BTC 4h (ko&apos;rilganda)</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">Qoldi</th>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Top</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {m.rsWatchlist.map((e) => (
+                <tr key={`${e.symbol}-${e.side}`} className="hover:bg-muted/40">
+                  <td className="px-3 py-2 font-medium">{pairLabel(e.symbol)}</td>
+                  <td className="px-3 py-2"><SideTag side={e.side} /></td>
+                  <td className={cn("num px-3 py-2 text-right", rTone(e.rs4h))}>{pctText(e.rs4h)}</td>
+                  <td className={cn("num hidden px-3 py-2 text-right sm:table-cell", rTone(e.rs24h))}>{pctText(e.rs24h)}</td>
+                  <td className="num hidden px-3 py-2 text-right text-muted-foreground md:table-cell">{pctText(e.btc4hAtSeen)}</td>
+                  <td className="num px-3 py-2 text-right text-muted-foreground">{hoursLeft(e.expiresAt).toFixed(1)}h</td>
+                  <td className="px-3 py-2">{e.eligible ? <Tag tone="warn">top</Tag> : <span className="text-muted-foreground">—</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="p-4">
+          <EmptyState icon={<Cpu className="size-4" />} title="Hozir watchlist bo'sh">
+            BTC 4 soatda 2% dan ko&apos;p tushganda (yoki ko&apos;tarilganda) undan 3% kuchli (kuchsiz) coinlar shu yerda 12 soat turadi.
+          </EmptyState>
+        </div>
+      )}
+      {m?.updatedAt && <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">Yangilangan: {formatDate(m.updatedAt)} · faqat &quot;top&quot; coinlar signal berishi mumkin</p>}
+    </Panel>
+  );
+}
+
 export function EngineView() {
   const [days, setDays] = useState<"7" | "30" | "90">("30");
   const [showFiltered, setShowFiltered] = useState<"sent" | "all">("sent");
@@ -292,6 +357,7 @@ export function EngineView() {
 
       {data && <StrategyTogglesPanel data={data} />}
       {data && <AgreementPanel data={data} />}
+      <RsWatchlistPanel />
 
       {data && (
         <div className="grid gap-5 lg:grid-cols-2">

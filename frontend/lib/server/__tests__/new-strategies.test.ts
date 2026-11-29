@@ -194,3 +194,85 @@ describe("website strategy toggles", () => {
     expect(applyStrategyToggles(cfg, {})).toBe(cfg);
   });
 });
+
+// ───────────── Relative Strength ─────────────
+import { btcTriggerState, buildMarketContext, rsWatchlist } from "../signal-engine/context";
+import { relativeStrength } from "../signal-engine/strategies/relative-strength";
+import type { MarketContext } from "../signal-engine/types";
+
+/** 15m candles from closes (high/low hug the body ± w). */
+function fromCloses(closes: number[], start = 0, w = 0.05, vol = 100): Candle[] {
+  return closes.map((c, k) => {
+    const o = k ? closes[k - 1]! : c;
+    return bar(start + k, o, Math.max(o, c) + w, Math.min(o, c) - w, c, vol);
+  });
+}
+
+/** 200 bars: flat, then BTC −3% over the 16 bars ending `dropEnd` bars before the end, then `tail`. */
+function btcPath(tail: number[]): number[] {
+  const flatPart = Array.from({ length: 200 - 16 - tail.length }, () => 100);
+  const drop = Array.from({ length: 16 }, (_, k) => 100 - (3 * (k + 1)) / 16);
+  return [...flatPart, ...drop, ...tail];
+}
+
+describe("relative strength context", () => {
+  // V-bottom: lower prices, bounce, higher low, then reclaim of EMA20 on the last bar.
+  const tail = [96.6, 96.4, 96.3, 96.8, 97.3, 97.7, 97.5, 97.2, 97.0, 97.1, 97.3, 97.35, 97.9];
+
+  it("detects BTC stabilisation (higher low + EMA20 reclaim)", () => {
+    const btc = fromCloses(btcPath(tail));
+    const st = btcTriggerState(btc, cfg)!;
+    expect(st.long).toBe(true);
+    expect(st.short).toBe(false);
+  });
+
+  it("puts a symbol that held up while BTC dumped on the long watchlist and ranks top N", () => {
+    const btcCloses = btcPath(tail);
+    const btc = fromCloses(btcCloses);
+    const mk = (symbol: string, gain: number): MarketData => {
+      const closes = btcCloses.map((_, k) => (k < 200 - 16 - tail.length ? 50 : 50 * (1 + gain / 100)));
+      return { ...data(fromCloses(closes)), symbol };
+    };
+    const follower: MarketData = { ...data(fromCloses(btcCloses.map((x) => x / 2))), symbol: "EEEUSDT" }; // moves with BTC: RS ≈ 0
+    const syms = [mk("AAAUSDT", 2), mk("BBBUSDT", 1.5), mk("CCCUSDT", 1), mk("DDDUSDT", 0.5), follower];
+    const list = rsWatchlist(syms, btc, cfg);
+    const longs = list.filter((e) => e.side === "long");
+    expect(longs.map((e) => e.symbol)).toEqual(["AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"]);
+    expect(longs.filter((e) => e.eligible).map((e) => e.symbol)).toEqual(["AAAUSDT", "BBBUSDT", "CCCUSDT"]);
+    expect(longs[0]!.expiresAt - longs[0]!.lastSeenAt).toBe(cfg.strategies.relative_strength.watchHours * H1);
+
+    const ctx = buildMarketContext([{ ...data(btc), symbol: "BTCUSDT" }, ...syms], cfg, btc.at(-1)!.closeTime + 1);
+    expect(ctx.btcTrigger?.long).toBe(true);
+    expect(ctx.rsWatchlist.length).toBe(4);
+  });
+});
+
+describe("relative strength strategy", () => {
+  beforeEach(() => resetIndicatorMemo());
+
+  const closes = [...Array.from({ length: 199 }, (_, k) => 100 + (k % 2 ? 0.3 : -0.3)), 101.5];
+  const c = fromCloses(closes, 0, 0.2);
+  const t = c.at(-1)!.closeTime;
+  const entry = { symbol: "TESTUSDT", side: "long" as const, addedAt: t - 2 * H1, lastSeenAt: t - H1, expiresAt: t + 11 * H1, rs4h: 5, rs24h: 4, btc4hAtSeen: -2.5, score: 7, eligible: true };
+  const ctx = (over: Partial<MarketContext> = {}): MarketContext => ({
+    now: t + 1,
+    btc15m: c,
+    btcTrigger: { long: true, short: false, btc4hPct: -2.4, closeVsEma20Pct: 0.1 },
+    rsWatchlist: [entry],
+    ...over,
+  });
+
+  it("signals when an eligible watchlist symbol breaks its range high and BTC stabilised", () => {
+    const sig = relativeStrength.evaluate("TESTUSDT", { ...input(data(c)), ctx: ctx() });
+    expect(sig?.direction).toBe("long");
+    expect(sig!.stopLoss!).toBeLessThan(sig!.entryZoneLow);
+    expect(sig!.factors.rs_rs4h).toBe(5);
+  });
+
+  it("stays silent without BTC trigger, outside top N, or without context", () => {
+    const base = input(data(c));
+    expect(relativeStrength.evaluate("TESTUSDT", { ...base, ctx: ctx({ btcTrigger: { long: false, short: false, btc4hPct: 0, closeVsEma20Pct: 0 } }) })).toBeNull();
+    expect(relativeStrength.evaluate("TESTUSDT", { ...base, ctx: ctx({ rsWatchlist: [{ ...entry, eligible: false }] }) })).toBeNull();
+    expect(relativeStrength.evaluate("TESTUSDT", base)).toBeNull();
+  });
+});

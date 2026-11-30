@@ -7,13 +7,33 @@
  *   aboveEma      % of coins whose last 1H close is above EMA(emaPeriod) on 1H
  *   score         −1 … +1: mean of (up4h − 50)/50 and (aboveEma − 50)/50  (+1 = everything rising)
  *
- * Per signal: `mkt_align` = score × direction (+ = the market is moving with the trade).
+ * Per signal: `mkt_align` = score × direction (+ = the market is moving with the trade). Signals are never
+ * blocked: `market.points` only adjust confidence, and the Telegram message shows the market line.
+ * Real USDT.D (CoinGecko, live only) is shown and recorded (`usdtd_*`) but gets no points until live data
+ * proves it matters.
  */
 import type { Candle } from "../types/index";
 import type { EngineConfig } from "./config";
 import { returnAt } from "./context";
 import { round, sign } from "./strategies/helpers";
 import type { FactorValue, MarketContext, MarketData, Signal } from "./types";
+
+export interface UsdtD {
+  /** USDT dominance, % of total crypto market cap. */
+  value: number;
+  /** Change in percentage points over 1h / 4h (null until enough samples). */
+  chg1hPp: number | null;
+  chg4hPp: number | null;
+  time: number;
+}
+
+/** Change (percentage points) vs the last sample at or before `ago` ms back; null when history is too short (20 min slack). */
+export function changeSince(history: { t: number; v: number }[], value: number, now: number, ago: number): number | null {
+  const target = now - ago;
+  let best: { t: number; v: number } | null = null;
+  for (const s of history) if (s.t <= target && (!best || s.t > best.t)) best = s;
+  return best && target - best.t <= 20 * 60_000 ? value - best.v : null;
+}
 
 export interface Breadth {
   coins: number;
@@ -83,19 +103,70 @@ export function computeBreadth(data: MarketData[], cfg: EngineConfig): Breadth |
   };
 }
 
-/** Factors for one signal. `mkt_with` / `mkt_against` are the booleans the with/without table uses. */
-export function breadthFactors(sig: Signal, ctx: MarketContext | undefined, cfg: EngineConfig): Record<string, FactorValue> {
+export interface MarketView {
+  factors: Record<string, FactorValue>;
+  points: number;
+  reasons: string[];
+}
+
+/**
+ * Factors + confidence points for one signal. `mkt_with` / `mkt_against` / `mkt_late_long` are the booleans
+ * the with/without table uses; `mkt_state` ("with" | "against" | "late_long" | "neutral") drives the message.
+ */
+export function marketView(sig: Signal, ctx: MarketContext | undefined, cfg: EngineConfig): MarketView {
+  const out: MarketView = { factors: {}, points: 0, reasons: [] };
+  const u = ctx?.usdtd;
+  if (u) {
+    out.factors.usdtd = round(u.value, 3);
+    out.factors.usdtd_chg_1h_pp = u.chg1hPp === null ? null : round(u.chg1hPp, 3);
+    out.factors.usdtd_chg_4h_pp = u.chg4hPp === null ? null : round(u.chg4hPp, 3);
+  }
   const b = ctx?.breadth;
-  if (!b) return {};
+  if (!b) return out;
+  const M = cfg.market;
   const align = sign(sig.direction) * b.score;
-  const t = cfg.market.alignThreshold;
-  return {
+  const withM = align >= M.alignThreshold;
+  const against = align <= -M.alignThreshold;
+  const lateLong = withM && sig.direction === "long";
+  const state = lateLong ? "late_long" : withM ? "with" : against ? "against" : "neutral";
+  Object.assign(out.factors, {
     mkt_score: round(b.score, 3),
     mkt_up4h_pct: round(b.up4hPct, 1),
     mkt_above_ema_pct: round(b.aboveEmaPct, 1),
     mkt_med4h_pct: round(b.med4hPct, 3),
     mkt_align: round(align, 3),
-    mkt_with: align >= t,
-    mkt_against: align <= -t,
+    mkt_with: withM,
+    mkt_against: against,
+    mkt_late_long: lateLong,
+    mkt_state: state,
+  });
+  out.points = lateLong ? M.points.lateLong : withM ? M.points.with : against ? M.points.against : 0;
+  if (lateLong) out.reasons.push(`Late long: ${b.up4hPct.toFixed(0)}% of coins already up 4h`);
+  else if (withM) out.reasons.push("Market moving with the trade");
+  else if (against) out.reasons.push("Counter-market setup");
+  return out;
+}
+
+/** Back-compat: factors only. */
+export function breadthFactors(sig: Signal, ctx: MarketContext | undefined, cfg: EngineConfig): Record<string, FactorValue> {
+  return marketView(sig, ctx, cfg).factors;
+}
+
+/** One Telegram line from a signal's factors (null when no market data). */
+export function marketLine(f: Record<string, FactorValue>, cfg: EngineConfig): string | null {
+  const parts: string[] = [];
+  if (typeof f.usdtd === "number") {
+    const c4 = typeof f.usdtd_chg_4h_pp === "number" ? f.usdtd_chg_4h_pp : null;
+    const arrow = c4 === null ? "" : c4 <= -cfg.market.usdtdMovePp ? " ↓" : c4 >= cfg.market.usdtdMovePp ? " ↑" : " →";
+    parts.push(`USDT.D ${f.usdtd.toFixed(2)}%${arrow}${c4 === null ? "" : ` (4h ${c4 >= 0 ? "+" : ""}${c4.toFixed(2)})`}`);
+  }
+  if (typeof f.mkt_up4h_pct === "number") parts.push(`${f.mkt_up4h_pct.toFixed(0)}% coins up 4h`);
+  const STATE: Record<string, string> = {
+    with: "✅ with market",
+    against: "🔄 counter-market",
+    late_long: "⚠️ late long (market already pumped)",
+    neutral: "➖ market neutral",
   };
+  if (typeof f.mkt_state === "string" && STATE[f.mkt_state]) parts.push(STATE[f.mkt_state]!);
+  return parts.length ? `Market: ${parts.join(" · ")}` : null;
 }

@@ -1,4 +1,4 @@
-import { breadthFactors, computeBreadth } from "../signal-engine/breadth";
+import { breadthFactors, changeSince, computeBreadth, marketLine, marketView } from "../signal-engine/breadth";
 import { ENGINE_CONFIG } from "../signal-engine/config";
 import type { MarketContext, MarketData, Signal } from "../signal-engine/types";
 import type { Candle } from "../types/index";
@@ -44,5 +44,37 @@ describe("computeBreadth", () => {
     expect(short.mkt_against).toBe(true);
     expect(breadthFactors({ direction: "long" } as Signal, ctx, ENGINE_CONFIG).mkt_with).toBe(true);
     expect(breadthFactors({ direction: "long" } as Signal, undefined, ENGINE_CONFIG)).toEqual({});
+  });
+});
+
+describe("marketView + marketLine", () => {
+  const pumped = {
+    breadth: { score: 0.7, up4hPct: 85, aboveEmaPct: 85, med4hPct: 2 },
+    usdtd: { value: 8.4, chg1hPp: -0.03, chg4hPp: -0.12, time: 0 },
+  } as unknown as MarketContext;
+
+  it("never blocks, only weights: late long loses points, counter-market short gains", () => {
+    const long = marketView({ direction: "long" } as Signal, pumped, ENGINE_CONFIG);
+    expect(long.points).toBe(ENGINE_CONFIG.market.points.lateLong);
+    expect(long.factors.mkt_state).toBe("late_long");
+    const short = marketView({ direction: "short" } as Signal, pumped, ENGINE_CONFIG);
+    expect(short.points).toBe(ENGINE_CONFIG.market.points.against);
+    expect(short.factors.usdtd).toBeCloseTo(8.4, 6);
+  });
+
+  it("renders the Telegram market line", () => {
+    const line = marketLine(marketView({ direction: "short" } as Signal, pumped, ENGINE_CONFIG).factors, ENGINE_CONFIG)!;
+    expect(line).toContain("USDT.D 8.40% ↓ (4h -0.12)");
+    expect(line).toContain("85% coins up 4h");
+    expect(line).toContain("counter-market");
+    expect(marketLine({}, ENGINE_CONFIG)).toBeNull();
+  });
+
+  it("changeSince picks the sample at/before the target within slack", () => {
+    const H = 3_600_000;
+    const hist = [{ t: 0, v: 8.5 }, { t: 3 * H, v: 8.45 }];
+    expect(changeSince(hist, 8.4, 4 * H, H)).toBeCloseTo(-0.05, 6);
+    expect(changeSince(hist, 8.4, 4 * H, 4 * H)).toBeCloseTo(-0.1, 6);
+    expect(changeSince(hist, 8.4, 10 * H, H)).toBeNull();
   });
 });

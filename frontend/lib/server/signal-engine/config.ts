@@ -501,6 +501,48 @@ export const ENGINE_CONFIG = {
     maxCostR: 0.25,
   },
 
+  // ───────────── Structural targets + "is the path clear?" (targets.ts) ─────────────
+  targets: {
+    /**
+     * "fixed" = TPs exactly as each strategy computes them (R multiples / range heights).
+     * "structure" = TP1/TP2 moved to the nearest real levels (PDH/PDL, PWH/PWL, equal highs/lows,
+     * unbroken 4H/1H swings, 1H order blocks, round numbers, live order-book walls). Entry and stop never change.
+     */
+    mode: "fixed" as "fixed" | "structure",
+    /** Per-strategy override of `mode`. */
+    byStrategy: {} as Partial<Record<StrategyName, "fixed" | "structure">>,
+    /** Points per level source. Levels within `mergeAtr1h` × ATR(1H) merge; 2+ independent kinds (swings ≈ daily/weekly H/L count once) → +1 (max 3). */
+    strength: { pw: 3, pd: 2, equal: 2, swing4h: 2, swing1h: 1, ob1h: 1, round: 1, wall: 1 } as Record<string, number>,
+    mergeAtr1h: 0.2,
+    /** Swing lookbacks (bars). A swing only counts while no later candle traded through it. */
+    swing4hLookback: 180,
+    swing4hPivot: 3,
+    swing1hLookback: 168,
+    /** 1H order block: last opposite candle before an impulse whose body ≥ obImpulseAtr × ATR(1H); unmitigated only. */
+    ob1hLookback: 120,
+    obImpulseAtr: 1.5,
+    /** Round numbers: step = 10^floor(log10(price)) × roundStepFrac (SOL 183 → 50, BTC 95k → 5000). */
+    roundStepFrac: 0.5,
+    /** Targets sit this × ATR(15m) BEFORE the level (price often turns just short of it). */
+    frontRunAtr: 0.1,
+    /** TP1 = first level (strength ≥ tp1MinStrength) at least tp1MinR away, at most tp1MaxR. Otherwise the strategy's TP1. */
+    tp1MinR: 1,
+    tp1MaxR: 2.5,
+    tp1MinStrength: 1,
+    /**
+     * TP2 = first level with strength ≥ tp2MinStrength beyond TP1 (≤ tp2MaxR). If it sits below antiLate.minRR the
+     * signal is rejected — the real room is too small. No such level → the strategy's TP2, kept ≥ tp2MinGapR R beyond TP1.
+     */
+    tp2MinStrength: 2,
+    tp2MaxR: 4,
+    tp2MinGapR: 0.3,
+    /**
+     * "Is the path clear?" — a level of strength ≥ minStrength between the entry zone and minRoomR from entry →
+     * signal rejected (status rejected_rr). Works in both modes; it never moves levels.
+     */
+    pathFilter: { enabled: false, minRoomR: 1, minStrength: 2 },
+  },
+
   // ───────────── Dedup / cooldown ─────────────
   cooldown: {
     /** Same symbol + strategy + direction is silenced for this long after a signal. */

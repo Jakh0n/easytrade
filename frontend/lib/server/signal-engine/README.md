@@ -314,6 +314,24 @@ Stored: `df_fut_spot_ratio`, `df_fut_spot_spike`, flags `df_spot_driven` / `df_f
 | `lifecycle.maxUpdatesPerRun` | 40 | Active signals updated per run (Binance load). |
 | `backtest.days` / `roundTripCostPct` | 180 / 0.12 | Backtest window and round-trip cost (also used by `maxCostR` and `netR` live). |
 
+## Structural targets + path check (`targets.ts`, config `targets.*`)
+
+Runs after each strategy, before the supporting factors. It never changes the entry zone or the stop.
+
+- **Levels ahead of the zone:** weekly H/L (3), daily H/L (2), equal H/L (2), unbroken 4H swings (2),
+  unbroken 1H swings (1), unmitigated 1H order blocks (1), round numbers (1), live book walls (1, live only).
+  Levels within `mergeAtr1h` × ATR(1H) merge. Two independent kinds add +1 (max 3). Swings that sit on a
+  daily or weekly H/L count once.
+- **`mode: "structure"`** (or per strategy via `byStrategy`): TP1 = first level between `tp1MinR` and `tp1MaxR`,
+  TP2 = first strength ≥ `tp2MinStrength` level beyond TP1 (≤ `tp2MaxR`). Both sit `frontRunAtr` × ATR(15m)
+  before the level. No level → the strategy's own TP. A close strong level after TP1 makes R:R small, so
+  `antiLate.minRR` rejects the signal.
+- **`pathFilter`:** a strength ≥ `minStrength` level closer than `minRoomR` → `rejected_rr` ("path blocked").
+- **Factors, recorded in every mode:** `tgt_room_r` / `tgt_room_src` (distance to the first strong level),
+  `tgt_room_lt1`, `tgt_path_blocked`, plus `tgt_tp1_src` / `tgt_tp2_src` / `tgt_tp1_r` / `tgt_tp2_r` in structure mode.
+- **A/B:** `npm run backtest:targets` runs fixed / fixed+path / structure / structure+path, splits the period into
+  halves, breaks results down per strategy, and shows outcome by room bucket.
+
 ## Risk manager (`risk/`, config `risk.*`)
 
 ```

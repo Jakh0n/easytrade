@@ -489,7 +489,7 @@ export const ENGINE_CONFIG = {
   },
 
   /** Website/backtest "with vs without" table: boolean feature keys starting with these prefixes. */
-  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1"] as string[], minSignals: 10 },
+  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1", "mkt_with", "mkt_against"] as string[], minSignals: 10 },
 
   // ───────────── Confluence ─────────────
   confluence: {
@@ -568,6 +568,16 @@ export const ENGINE_CONFIG = {
      * 2026-11-30 A/B: +0.14R/trade, PF 1.36 vs −0.05R for the rest. Factor `tgt_open_sky`.
      */
     openSkyPts: 8,
+  },
+
+  // ───────────── Market breadth (USDT.D proxy, breadth.ts) ─────────────
+  market: {
+    /** 1H EMA period for "% of coins above EMA". */
+    emaPeriod: 50,
+    /** Breadth needs at least this many coins (else null → no factor, no filter). */
+    minCoins: 10,
+    /** |mkt_align| ≥ this → `mkt_with` / `mkt_against` (score −1…+1; 0.4 ≈ 70% of coins up and above EMA). */
+    alignThreshold: 0.4,
   },
 
   // ───────────── Dedup / cooldown ─────────────

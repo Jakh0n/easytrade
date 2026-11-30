@@ -249,3 +249,56 @@ describe("positioning (A5)", () => {
     expect(longPullback.points).toBe(pp.crowdWithPts);
   });
 });
+
+// ───────────── A4 spot vs futures ─────────────
+import { baselineRatio, computeSpotFlow, spotSymbol } from "../signal-engine/spotflow";
+
+const sp = cfg.dataFactors.spotflow;
+const H = 3_600_000;
+const k = (i: number, step: number, close: number, vol: number, open = close): Candle => ({ openTime: i * step, closeTime: i * step + step - 1, open, high: Math.max(open, close), low: Math.min(open, close), close, volume: vol });
+
+describe("spot vs futures (A4)", () => {
+  it("maps futures symbols to spot pairs", () => {
+    expect(spotSymbol("1000PEPEUSDT")).toBe("PEPEUSDT");
+    expect(spotSymbol("1MBABYDOGEUSDT")).toBe("BABYDOGEUSDT");
+    expect(spotSymbol("1INCHUSDT")).toBe("1INCHUSDT");
+    expect(spotSymbol("BTCUSDT")).toBe("BTCUSDT");
+  });
+
+  // Baseline: futures 3× spot every hour.
+  const fut1h = Array.from({ length: 170 }, (_, i) => k(i, H, 100, 300));
+  const spot1h = Array.from({ length: 170 }, (_, i) => k(i, H, 100, 100));
+  const base = baselineRatio(fut1h, spot1h, sp);
+
+  it("flags a futures-only move (ratio spike) and a spot-driven move", () => {
+    expect(base).toBeCloseTo(3);
+    const t0 = 170 * 4;
+    const fut = Array.from({ length: 4 }, (_, i) => k(t0 + i, 900_000, 100 + i, 900, 100 + i - 1)); // fut 9× spot now
+    const spot = Array.from({ length: 4 }, (_, i) => k(t0 + i, 900_000, 100 + i, 100));
+    const futuresDriven = computeSpotFlow(fut, spot, base, sp)!;
+    expect(futuresDriven.driver).toBe("futures");
+    expect(futuresDriven.spike).toBeCloseTo(3);
+    expect(futuresDriven.movePct).toBeGreaterThan(0.5);
+    const spotHeavy = computeSpotFlow(fut, spot.map((c) => ({ ...c, volume: 600 })), base, sp)!;
+    expect(spotHeavy.driver).toBe("spot");
+  });
+
+  it("no spot candles aligned → null; no baseline → null", () => {
+    expect(computeSpotFlow([k(1, 900_000, 1, 1)], [], base, sp)).toBeNull();
+    expect(computeSpotFlow([k(1, 900_000, 1, 1)], [k(1, 900_000, 1, 1)], NaN, sp)).toBeNull();
+  });
+
+  it("gives Pre-Pump a bonus for a spot-driven move and penalises futures-only moves", () => {
+    resetIndicatorMemo();
+    const flow = { ratioNow: 1.5, baseline: 3, spike: 0.5, driver: "spot" as const, movePct: 1.2 };
+    const d = { ...md(withWindow([])), extra: { spotflow: flow } };
+    const ind = computeIndicators(d, cfg);
+    expect(dataFactors({ ...sig("long"), strategy: "pre_pump" }, d, ind, cfg).points).toBe(sp.spotDrivenPts + sp.prePumpSpotPts);
+    const fut = { ...d, extra: { spotflow: { ...flow, spike: 2, driver: "futures" as const } } };
+    expect(dataFactors(sig("long"), fut, ind, cfg).factors.df_futures_driven).toBe(true);
+    // Move against the trade → not judged.
+    expect(dataFactors(sig("short"), d, ind, cfg).points).toBe(0);
+    // No spot pair → nothing.
+    expect(dataFactors(sig("long"), { ...d, extra: { spotflow: null } }, ind, cfg).factors.df_spot_driven).toBeUndefined();
+  });
+});

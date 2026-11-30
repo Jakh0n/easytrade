@@ -21,10 +21,12 @@ import { ENGINE_CONFIG, type EngineConfig, type StrategyName } from "./config";
 import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
 import { buildMarketContext } from "./context";
-import { loadProviderStatuses, saveMarketPositioning, saveMarketState, saveProviderStatuses } from "./market-state";
+import { loadProviderStatuses, saveMarketPositioning, saveMarketSpotflow, saveMarketState, saveProviderStatuses } from "./market-state";
 import type { Positioning } from "./positioning";
 import { loadBooks, pickBookSymbols } from "./providers/orderbook-live";
 import { loadPositioning } from "./providers/positioning-live";
+import { loadSpotflow } from "./providers/spotflow-live";
+import type { SpotFlow } from "./spotflow";
 import { ProviderRun } from "./providers/runtime";
 import { decide, evaluateSymbol } from "./pipeline";
 import { runRiskLive, type LiveRiskResult } from "./risk/live";
@@ -424,23 +426,32 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
   // A1 order book + A5 positioning: second pass for the watch set (fresh signals first).
   // Missing data = those factors are skipped for that symbol.
   let marketPositioning: (Positioning & { symbol: string })[] = [];
+  let marketSpotflow: { symbol: string; flow: SpotFlow | null }[] = [];
   try {
     const activeSymbols = (await EngineSignal.distinct("symbol", { sent: true, status: { $in: ["pending", "open", "tp1"] } })) as string[];
     const watch = pickBookSymbols(evals.filter((e) => e.signals.length).map((e) => e.symbol), activeSymbols, data.map((d) => d.symbol), cfg);
-    const [books, positioning] = await Promise.all([
+    const fail = <T,>(name: string) => (e: unknown) => {
+      errors.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
+      return new Map<string, T>();
+    };
+    const [books, positioning, spotflow] = await Promise.all([
       loadBooks(providers, watch, data, cfg, now, errors),
-      loadPositioning(providers, watch, cfg).catch((e: unknown) => {
-        errors.push(`positioning: ${e instanceof Error ? e.message : String(e)}`);
-        return new Map<string, Positioning>();
-      }),
+      loadPositioning(providers, watch, cfg).catch(fail<Positioning>("positioning")),
+      loadSpotflow(providers, watch, data, cfg, now).catch(fail<SpotFlow | null>("spotflow")),
     ]);
     for (let i = 0; i < data.length; i++) {
-      const book = books.get(data[i]!.symbol);
-      const pos = positioning.get(data[i]!.symbol);
-      if (!book && !pos) continue;
-      data[i] = { ...data[i]!, extra: { ...data[i]!.extra, ...(book ? { book } : {}), ...(pos ? { positioning: pos } : {}) } };
+      const sym = data[i]!.symbol;
+      const book = books.get(sym);
+      const pos = positioning.get(sym);
+      const hasSpot = spotflow.has(sym);
+      if (!book && !pos && !hasSpot) continue;
+      data[i] = {
+        ...data[i]!,
+        extra: { ...data[i]!.extra, ...(book ? { book } : {}), ...(pos ? { positioning: pos } : {}), ...(hasSpot ? { spotflow: spotflow.get(sym)! } : {}) },
+      };
       if (evals[i]!.signals.length) evals[i] = evaluateSymbol(data[i]!, cfg, ctx);
     }
+    marketSpotflow = [...spotflow.entries()].map(([symbol, f]) => ({ symbol, flow: f }));
     marketPositioning = [...positioning.entries()].map(([symbol, p]) => ({ symbol, ...p }));
   } catch (error) {
     errors.push(`orderbook: ${error instanceof Error ? error.message : String(error)}`);
@@ -470,6 +481,7 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
     return 0;
   });
 
+  await saveMarketSpotflow(marketSpotflow, now).catch((e: unknown) => errors.push(`spotflow state: ${e instanceof Error ? e.message : String(e)}`));
   await saveMarketPositioning(marketPositioning).catch((e: unknown) => errors.push(`positioning state: ${e instanceof Error ? e.message : String(e)}`));
   await loadProviderStatuses()
     .then((prev) => saveProviderStatuses(providers.statuses(prev)))

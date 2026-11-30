@@ -372,6 +372,12 @@ export const ENGINE_CONFIG = {
      * these endpoints to ~1000 requests / 5 min per IP; 3 per symbol per refresh stays far below.
      */
     positioning: { enabled: true, historyTtlMs: 2 * 3_600_000, currentTtlMs: 5 * 60_000 },
+    /**
+     * A4: Binance SPOT klines (api.binance.com, separate weight budget from futures) — free.
+     * Same watch set. 1h baseline cached `baselineTtlMs`, 15m window `windowTtlMs`. A coin without
+     * a spot pair is remembered for `noSpotTtlMs` and gets no A4 factor.
+     */
+    spotflow: { enabled: true, baselineTtlMs: 30 * 60_000, windowTtlMs: 60_000, noSpotTtlMs: 24 * 3_600_000 },
   },
 
   /** Confidence points from the new data sources — factors only, never hard filters. */
@@ -445,6 +451,24 @@ export const ENGINE_CONFIG = {
       /** Momentum (breakout-type) strategies: + points when taker flow is extreme in the trade direction. */
       momentumStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump"] as string[],
       takerWithPts: 3,
+    },
+
+    spotflow: {
+      /** Window = last 4 closed 15m bars (1h); baseline = median hourly ratio of the last 168 1h bars (7 days). */
+      windowBars: 4,
+      baselineHours: 168,
+      /** Baseline needs this fraction of aligned futures/spot hours. */
+      minAlignedFrac: 0.8,
+      /** spike = window ratio ÷ baseline. ≥ futuresSpike → futures-driven; ≤ spotSpike → spot-driven. */
+      futuresSpike: 1.5,
+      spotSpike: 0.7,
+      /** Only judged when the window moved ≥ this (%) in the trade direction. */
+      minMovePct: 0.5,
+      /** Points (any strategy) when the move into the signal was spot-driven / futures-driven. */
+      spotDrivenPts: 4,
+      futuresDrivenPts: -4,
+      /** Pre-Pump: extra points for a spot-driven move. */
+      prePumpSpotPts: 3,
     },
   },
 

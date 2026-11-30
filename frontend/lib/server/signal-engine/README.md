@@ -274,6 +274,25 @@ three ratios are in the data.binance.vision daily metrics archive (5m), cached u
 Stored per signal: `df_ls_global(_pct)`, `df_ls_top(_pct)`, `df_taker_ratio(_pct)`, and the flags `df_crowd_against`,
 `df_crowd_with`, `df_taker_extreme_with`, `df_top_traders_with`. The flags are in the with/without table.
 
+### A4: spot vs futures volume (`spotflow.ts`, `providers/spotflow-live.ts`, `providers.spotflow`, `dataFactors.spotflow`) — free
+USD volume (close × volume) of the futures contract vs the same coin's **spot** pair (1000PEPEUSDT → PEPEUSDT). Using USD
+makes contract sizes irrelevant. Futures normally trade about 8–11× spot. What matters is a change from that **normal**:
+`spike` = futures/spot ratio over the last hour ÷ its 7-day median. A move into the signal with spike ≥ 1.5 = **futures-driven**
+(leverage, less healthy). Spike ≤ 0.7 = **spot-driven** (real buying or selling, healthier). Coins without a spot pair get no
+factor. Live uses spot klines from api.binance.com (a separate weight budget from futures) for the watch set.
+**Backtestable**: spot kline history is cached under `.cache/backtest/spot/`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `providers.spotflow.baselineTtlMs` / `windowTtlMs` / `noSpotTtlMs` | 30 min / 1 min / 24h | Cache for the 1h baseline, the 15m window, and "no spot pair". |
+| `windowBars` / `baselineHours` / `minAlignedFrac` | 4 / 168 / 0.8 | Window = last 4 × 15m. Baseline = median hourly ratio over 7 days, needing ≥ 80% matching hours. |
+| `futuresSpike` / `spotSpike` | 1.5 / 0.7 | Spike thresholds for futures-driven / spot-driven. |
+| `minMovePct` | 0.5 | Only judged when the window moved ≥ 0.5% in the trade direction. |
+| `spotDrivenPts` / `futuresDrivenPts` | +4 / −4 | Any strategy. |
+| `prePumpSpotPts` | +3 | Extra for Pre-Pump on a spot-driven move. |
+
+Stored: `df_fut_spot_ratio`, `df_fut_spot_spike`, flags `df_spot_driven` / `df_futures_driven`.
+
 ### shared
 | Key | Default | Meaning |
 |---|---|---|

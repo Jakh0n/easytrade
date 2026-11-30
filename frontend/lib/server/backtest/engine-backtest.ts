@@ -11,6 +11,7 @@ import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type Tra
 import { buildMarketContext } from "../signal-engine/context";
 import { decide, evaluateSymbol } from "../signal-engine/pipeline";
 import { summarizePositioning, windowFromSeries, type PositioningPoint } from "../signal-engine/positioning";
+import { baselineRatio, computeSpotFlow, type SpotFlow } from "../signal-engine/spotflow";
 import type { TradeRow } from "../signal-engine/stats";
 import type { BookEntry, Decision, MarketData, OiPoint } from "../signal-engine/types";
 import { activeEntries, applyRisk } from "../signal-engine/risk/manager";
@@ -67,8 +68,31 @@ export function snapshotAt(h: SymbolHistory, btc1hAll: Candle[], t: number, cfg:
     funding: fEnd > 0 ? h.funding[fEnd - 1]!.rate : null,
     volume24hUsd: quoteVolume24h(c1h),
     btc1h: closedAt(btc1hAll, t, H["1h"]),
-    extra: h.positioning ? positioningAt(h.positioning, t, cfg) : undefined,
+    extra: extraAt(h, t, cfg),
   };
+}
+
+function extraAt(h: SymbolHistory, t: number, cfg: EngineConfig): MarketData["extra"] {
+  const extra: NonNullable<MarketData["extra"]> = {};
+  if (h.positioning) Object.assign(extra, positioningAt(h.positioning, t, cfg));
+  if (h.spot1h) extra.spotflow = spotflowAt(h, t, cfg);
+  return Object.keys(extra).length ? extra : undefined;
+}
+
+const spotBaselineMemo = new Map<string, number>();
+
+/** A4 as the live provider would have seen it at t (closed candles only). */
+function spotflowAt(h: SymbolHistory, t: number, cfg: EngineConfig): SpotFlow | null {
+  if (!h.spot1h?.length || !h.spot15m?.length) return null;
+  const p = cfg.dataFactors.spotflow;
+  const key = `${h.symbol}:${Math.floor(t / 3_600_000)}`;
+  let baseline = spotBaselineMemo.get(key);
+  if (baseline === undefined) {
+    if (spotBaselineMemo.size > 50_000) spotBaselineMemo.clear();
+    baseline = baselineRatio(closedAt(h.c1h, t, p.baselineHours), closedAt(h.spot1h, t, p.baselineHours + 2), p);
+    spotBaselineMemo.set(key, baseline);
+  }
+  return computeSpotFlow(closedAt(h.c15m, t, p.windowBars), closedAt(h.spot15m, t, p.windowBars + 2), baseline, p);
 }
 
 /** A5 from the metrics archive, as the live provider would have seen it at t (points with time < t). */

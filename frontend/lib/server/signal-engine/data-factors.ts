@@ -9,6 +9,7 @@ import { last, type Indicators } from "./indicators";
 import { absorptionSupports, cvdChangeRatio, deltaDivergence, detectAbsorption, divergenceSupports } from "./orderflow";
 import { wallBetween } from "./orderbook";
 import { crowdRelation, takerExtremeWith, topTradersWith } from "./positioning";
+import { moveWithTrade } from "./spotflow";
 import { providerEnabled } from "./providers/runtime";
 import { round } from "./strategies/helpers";
 import type { FactorValue, MarketData, Signal } from "./types";
@@ -136,12 +137,32 @@ function positioningFactors(sig: Signal, data: MarketData, cfg: EngineConfig, ou
   }
 }
 
+function spotflowFactors(sig: Signal, data: MarketData, cfg: EngineConfig, out: FactorResult): void {
+  const f = data.extra?.spotflow;
+  if (!f) return; // not watched, provider failed, or no spot pair
+  const p = cfg.dataFactors.spotflow;
+  out.factors.df_fut_spot_ratio = round(f.ratioNow, 3);
+  out.factors.df_fut_spot_spike = round(f.spike, 3);
+  const judged = moveWithTrade(f, sig.direction, p.minMovePct);
+  out.factors.df_spot_driven = judged && f.driver === "spot";
+  out.factors.df_futures_driven = judged && f.driver === "futures";
+  if (!judged || f.driver === "mixed") return;
+  if (f.driver === "spot") {
+    out.points += p.spotDrivenPts + (sig.strategy === "pre_pump" ? p.prePumpSpotPts : 0);
+    out.reasons.push(`Spot-driven move (fut/spot ${f.spike.toFixed(1)}x normal)`);
+  } else {
+    out.points += p.futuresDrivenPts;
+    out.reasons.push(`⚠ futures-only move (fut/spot ${f.spike.toFixed(1)}x normal)`);
+  }
+}
+
 export function dataFactors(sig: Signal, data: MarketData, ind: Indicators, cfg: EngineConfig): FactorResult {
   const out: FactorResult = { points: 0, reasons: [], factors: {} };
   const sources: [string, boolean, () => void][] = [
     ["orderflow", providerEnabled(cfg, "orderflow"), () => orderflowFactors(sig, data, ind, cfg, out)],
     ["orderbook", providerEnabled(cfg, "orderbook"), () => orderbookFactors(sig, data, ind, cfg, out)],
     ["positioning", providerEnabled(cfg, "positioning"), () => positioningFactors(sig, data, cfg, out)],
+    ["spotflow", providerEnabled(cfg, "spotflow"), () => spotflowFactors(sig, data, cfg, out)],
   ];
   for (const [, enabled, run] of sources) {
     if (!enabled) continue;

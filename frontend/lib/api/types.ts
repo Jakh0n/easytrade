@@ -263,6 +263,11 @@ export interface EngineMarketState {
     globalAcc: EnginePositioningMetric | null;
     taker: EnginePositioningMetric | null;
   }[];
+  spotflow: {
+    symbol: string;
+    time: number;
+    flow: { ratioNow: number; baseline: number; spike: number; driver: "futures" | "spot" | "mixed"; movePct: number } | null;
+  }[];
   btcTrigger: { long: boolean; short: boolean; btc4hPct: number; closeVsEma20Pct: number } | null;
   rsWatchlist: EngineRsWatchEntry[];
 }

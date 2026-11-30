@@ -3,6 +3,7 @@ import { EngineBookState, EngineWallEvent, type EngineBookStateDoc, type EngineW
 import { EngineMarketStateModel } from "../models/EngineMarketState";
 import type { ImbalanceAt, Wall } from "./orderbook";
 import type { Positioning } from "./positioning";
+import type { SpotFlow } from "./spotflow";
 import type { ProviderStatus } from "./providers/runtime";
 import type { BtcTriggerState, MarketContext, RsWatchEntry } from "./types";
 
@@ -33,6 +34,18 @@ export async function saveMarketPositioning(list: PositioningRecord[]): Promise<
   await EngineMarketStateModel.updateOne({ key: KEY }, { $set: { positioning: list } }, { upsert: true });
 }
 
+export interface SpotflowRecord {
+  symbol: string;
+  /** null = no spot pair. */
+  flow: SpotFlow | null;
+  time: number;
+}
+
+export async function saveMarketSpotflow(list: { symbol: string; flow: SpotFlow | null }[], now: number): Promise<void> {
+  if (!list.length) return;
+  await EngineMarketStateModel.updateOne({ key: KEY }, { $set: { spotflow: list.map((x) => ({ ...x, time: now })) } }, { upsert: true });
+}
+
 export interface BookStateRecord {
   symbol: string;
   time: string;
@@ -59,6 +72,7 @@ export interface MarketStateResponse {
   books: BookStateRecord[];
   wallEvents: WallEventRecord[];
   positioning: PositioningRecord[];
+  spotflow: SpotflowRecord[];
   btcTrigger: BtcTriggerState | null;
   rsWatchlist: RsWatchEntry[];
 }
@@ -76,6 +90,7 @@ export async function getMarketState(): Promise<MarketStateResponse> {
   return {
     updatedAt: doc?.updatedAt ? doc.updatedAt.toISOString() : null,
     providers: (doc?.providers as ProviderStatus[] | undefined) ?? [],
+    spotflow: ((doc?.spotflow as SpotflowRecord[] | undefined) ?? []).filter((x) => now - x.time < 30 * 60_000),
     positioning: ((doc?.positioning as PositioningRecord[] | undefined) ?? []).filter((x) => now - x.time < 30 * 60_000),
     books: books.map((b) => ({
       symbol: b.symbol,

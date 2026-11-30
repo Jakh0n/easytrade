@@ -382,10 +382,12 @@ function PosCell({ m }: { m: { value: number; pct: number; extreme: "high" | "lo
 
 function PositioningPanel() {
   const market = useEngineMarket();
-  const list = market.data?.positioning ?? [];
-  if (!list.length) return null;
+  const pos = market.data?.positioning ?? [];
+  const spot = market.data?.spotflow ?? [];
+  const symbols = [...new Set([...pos.map((p) => p.symbol), ...spot.map((s) => s.symbol)])];
+  if (!symbols.length) return null;
   return (
-    <Panel title="Pozitsiyalar (long/short, taker)" bodyClassName="p-0">
+    <Panel title="Pozitsiyalar va spot / futures hajmi" bodyClassName="p-0">
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <caption className="sr-only">Kuzatilayotgan coinlar uchun long/short va taker nisbatlari, 30 kunlik persentil</caption>
@@ -395,22 +397,44 @@ function PositioningPanel() {
               <th scope="col" className="px-3 py-2 text-right font-medium">Olomon L/S (akkaunt)</th>
               <th scope="col" className="px-3 py-2 text-right font-medium">Top treyderlar L/S</th>
               <th scope="col" className="px-3 py-2 text-right font-medium">Taker buy/sell</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Fut/Spot hajm</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {list.map((p) => (
-              <tr key={p.symbol} className="hover:bg-muted/40">
-                <td className="px-3 py-2 font-medium">{pairLabel(p.symbol)}</td>
-                <PosCell m={p.globalAcc} />
-                <PosCell m={p.topPos} />
-                <PosCell m={p.taker} />
-              </tr>
-            ))}
+            {symbols.map((symbol) => {
+              const p = pos.find((x) => x.symbol === symbol);
+              const s = spot.find((x) => x.symbol === symbol);
+              return (
+                <tr key={symbol} className="hover:bg-muted/40">
+                  <td className="px-3 py-2 font-medium">{pairLabel(symbol)}</td>
+                  <PosCell m={p?.globalAcc ?? null} />
+                  <PosCell m={p?.topPos ?? null} />
+                  <PosCell m={p?.taker ?? null} />
+                  <td className="num px-3 py-2 text-right whitespace-nowrap">
+                    {!s ? (
+                      <span className="text-muted-foreground">—</span>
+                    ) : !s.flow ? (
+                      <span className="text-xs text-muted-foreground">spot yo&apos;q</span>
+                    ) : (
+                      <>
+                        {s.flow.ratioNow.toFixed(1)} <span className="text-xs text-muted-foreground">({s.flow.spike.toFixed(1)}× odatdagi)</span>
+                        {s.flow.driver !== "mixed" && (
+                          <Tag tone={s.flow.driver === "spot" ? "long" : "warn"} className="ml-1.5">
+                            {s.flow.driver === "spot" ? "spot" : "futures"}
+                          </Tag>
+                        )}
+                      </>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
       <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
         % = so&apos;nggi 30 kundagi persentil. Olomon bir tomonda ekstremal bo&apos;lsa — qarama-qarshi (squeeze) setuplarga ball, shu tomonga kirishga minus ball.
+        Fut/Spot = so&apos;nggi 1 soat futures ÷ spot USD hajmi; &quot;futures&quot; = harakat asosan leverage bilan (sog&apos;lom emas), &quot;spot&quot; = real xarid/sotuv.
       </p>
     </Panel>
   );

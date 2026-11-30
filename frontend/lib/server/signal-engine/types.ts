@@ -40,6 +40,8 @@ export interface MarketData {
 export interface ProviderData {
   book?: import("./orderbook").BookAnalysis;
   positioning?: import("./positioning").Positioning;
+  /** null = the coin has no spot pair. */
+  spotflow?: import("./spotflow").SpotFlow | null;
 }
 
 /** What a strategy's `evaluate` receives: raw data plus indicators computed once per symbol. */

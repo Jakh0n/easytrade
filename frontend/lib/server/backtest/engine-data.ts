@@ -8,7 +8,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
-import { getFundingRateRange } from "../services/binance.service";
+import { getFundingRateRange, getKlinesRange } from "../services/binance.service";
+import { spotSymbol } from "../signal-engine/spotflow";
 import type { PositioningPoint } from "../signal-engine/positioning";
 import type { OiPoint } from "../signal-engine/types";
 import { CACHE_DIR, loadCandles } from "./live-strategies";
@@ -166,6 +167,43 @@ export async function loadPositioningHistory(symbol: string, start: number, end:
     .sort((a, b) => a.time - b.time);
 }
 
+const SPOT_STEP: Record<string, number> = { "15m": 900_000, "1h": 3_600_000 };
+
+/**
+ * Spot klines for a futures symbol's spot pair (1000PEPEUSDT → PEPEUSDT), cached under
+ * .cache/backtest/spot/. A coin without a spot pair is cached as { none: true } → [].
+ */
+export async function loadSpotCandles(futuresSymbol: string, interval: "15m" | "1h", start: number, end: number): Promise<Candle[]> {
+  const symbol = spotSymbol(futuresSymbol);
+  const file = path.join(CACHE_DIR, "spot", `${symbol}-${interval}.json`);
+  const cached = await readJson<{ none?: boolean; candles?: Candle[] }>(file);
+  if (cached?.none) return [];
+  const step = SPOT_STEP[interval]!;
+  const have = cached?.candles && cached.candles.length && cached.candles[0]!.openTime <= start + step ? cached.candles : [];
+  const out = [...have];
+  let cursor = have.length ? have.at(-1)!.openTime + step : start;
+  while (cursor < end - step) {
+    let page: Candle[];
+    try {
+      page = await getKlinesRange(symbol, interval, cursor, end, "spot");
+    } catch (error) {
+      if (!out.length && /invalid symbol|400|topilmadi/i.test(error instanceof Error ? error.message : String(error))) {
+        await writeJson(file, { none: true });
+        return [];
+      }
+      throw error;
+    }
+    if (!page.length) break;
+    out.push(...page);
+    cursor = page.at(-1)!.openTime + step;
+    if (page.length < 1000) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  const closed = out.filter((c) => c.closeTime <= Date.now());
+  if (closed.length !== (cached?.candles?.length ?? -1)) await writeJson(file, { candles: closed });
+  return closed.filter((c) => c.openTime >= start);
+}
+
 export async function loadFundingHistory(symbol: string, start: number, end: number): Promise<{ time: number; rate: number }[]> {
   const file = path.join(CACHE_DIR, "funding", `${symbol}.json`);
   const cached = (await readJson<{ time: number; rate: number }[]>(file)) ?? [];
@@ -193,6 +231,9 @@ export interface SymbolHistory {
   funding: { time: number; rate: number }[];
   /** A5 positioning (5m), loaded only when requested (`withPositioning`). */
   positioning?: PositioningPoint[];
+  /** A4 spot klines of the same coin (`withSpot`); empty = no spot pair. */
+  spot15m?: Candle[];
+  spot1h?: Candle[];
 }
 
 export async function loadSymbolHistory(
@@ -200,7 +241,7 @@ export async function loadSymbolHistory(
   start: number,
   end: number,
   warmupMs: number,
-  opts: { withPositioning?: boolean } = {},
+  opts: { withPositioning?: boolean; withSpot?: boolean } = {},
 ): Promise<SymbolHistory> {
   const from = start - warmupMs;
   const [c4h, c1h, c15m] = [
@@ -213,5 +254,11 @@ export async function loadSymbolHistory(
   const funding = await loadFundingHistory(symbol, start - 7 * DAY_MS, end);
   // 30-day ranking window → load 31 days before the start.
   const positioning = opts.withPositioning ? await loadPositioningHistory(symbol, start - 31 * DAY_MS, end) : undefined;
-  return { symbol, c4h, c1h, c15m, c5m, oi, funding, positioning };
+  let spot15m: Candle[] | undefined;
+  let spot1h: Candle[] | undefined;
+  if (opts.withSpot) {
+    spot1h = await loadSpotCandles(symbol, "1h", from, end).catch(() => []);
+    spot15m = spot1h.length ? await loadSpotCandles(symbol, "15m", start - DAY_MS, end).catch(() => []) : [];
+  }
+  return { symbol, c4h, c1h, c15m, c5m, oi, funding, positioning, spot15m, spot1h };
 }

@@ -15,6 +15,8 @@ const engineMarketStateSchema = new Schema(
     providers: { type: Schema.Types.Mixed, default: [] },
     /** A5 positioning of the watch set (latest run). */
     positioning: { type: Schema.Types.Mixed, default: [] },
+    /** A4 spot vs futures volume of the watch set (latest run). */
+    spotflow: { type: Schema.Types.Mixed, default: [] },
     updatedAt: { type: Date, default: () => new Date() },
   },
   { timestamps: false, minimize: false },

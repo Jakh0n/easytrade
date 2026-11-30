@@ -2,30 +2,39 @@
  * Website strategy toggles. The config file holds the defaults (`strategies.<name>.enabled`);
  * /engine stores overrides in Mongo (EngineSettings). Every live run applies them, so turning a
  * strategy off stops its NEW signals from the next cron minute. Active signals keep getting
- * trade-management updates.
+ * trade-management updates. A strategy with Telegram off keeps running "silent": its signals are
+ * saved and tracked, but groups made only of silent strategies are not posted.
  */
 import { EngineSettingsModel } from "../models/EngineSettings";
 import type { EngineConfig } from "./config";
-import { applyStrategyToggles, isStrategy, type StrategyToggles } from "./strategy-toggles";
+import { applyStrategyToggles, applyTelegramToggles, isStrategy, type StrategyToggles } from "./strategy-toggles";
 
-export { applyStrategyToggles, type StrategyToggles };
+export { applyStrategyToggles, applyTelegramToggles, type StrategyToggles };
 
 const KEY = "engine";
 
-export async function loadStrategyToggles(): Promise<StrategyToggles> {
+type Field = "strategies" | "telegram";
+
+async function load(field: Field): Promise<StrategyToggles> {
   const doc = await EngineSettingsModel.findOne({ key: KEY }).lean();
-  return (doc?.strategies as StrategyToggles | undefined) ?? {};
+  return (doc?.[field] as StrategyToggles | undefined) ?? {};
 }
 
-/** Live config = file config + website toggles. */
+export const loadStrategyToggles = () => load("strategies");
+export const loadTelegramToggles = () => load("telegram");
+
+/** Live config = file config + website toggles (enabled + Telegram on/off). */
 export async function liveConfig(cfg: EngineConfig): Promise<EngineConfig> {
-  return applyStrategyToggles(cfg, await loadStrategyToggles());
+  const doc = await EngineSettingsModel.findOne({ key: KEY }).lean();
+  return applyTelegramToggles(applyStrategyToggles(cfg, doc?.strategies), doc?.telegram);
 }
 
-export async function setStrategyToggles(patch: StrategyToggles): Promise<StrategyToggles> {
-  const current = await loadStrategyToggles();
-  const next: StrategyToggles = { ...current };
+async function set(field: Field, patch: StrategyToggles): Promise<StrategyToggles> {
+  const next: StrategyToggles = { ...(await load(field)) };
   for (const [k, v] of Object.entries(patch)) if (isStrategy(k) && typeof v === "boolean") next[k] = v;
-  await EngineSettingsModel.updateOne({ key: KEY }, { $set: { strategies: next, updatedAt: new Date() } }, { upsert: true });
+  await EngineSettingsModel.updateOne({ key: KEY }, { $set: { [field]: next, updatedAt: new Date() } }, { upsert: true });
   return next;
 }
+
+export const setStrategyToggles = (patch: StrategyToggles) => set("strategies", patch);
+export const setTelegramToggles = (patch: StrategyToggles) => set("telegram", patch);

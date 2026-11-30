@@ -16,10 +16,14 @@ export function runEngineNow(): Promise<EngineRunResult> {
   return apiFetch<EngineRunResult>("/api/engine/run", { method: "POST", auth: true });
 }
 
-export function updateEngineStrategies(
-  strategies: Partial<Record<EngineStrategyId, boolean>>,
-): Promise<{ strategies: Partial<Record<EngineStrategyId, boolean>> }> {
-  return apiFetch("/api/engine/strategies", { method: "PATCH", auth: true, body: { strategies } });
+type StrategyFlags = Partial<Record<EngineStrategyId, boolean>>;
+
+/** `strategies` = on/off, `telegram` = post or stay silent. Either may be omitted. */
+export function updateEngineStrategies(body: {
+  strategies?: StrategyFlags;
+  telegram?: StrategyFlags;
+}): Promise<{ strategies: StrategyFlags; telegram: StrategyFlags }> {
+  return apiFetch("/api/engine/strategies", { method: "PATCH", auth: true, body });
 }
 
 export function fetchEngineMarket(): Promise<EngineMarketState> {

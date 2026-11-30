@@ -1,4 +1,5 @@
-import { ENGINE_CONFIG, type EngineConfig } from "../signal-engine/config";
+import { ENGINE_CONFIG, isSilentGroup, type EngineConfig } from "../signal-engine/config";
+import { applyTelegramToggles } from "../signal-engine/strategy-toggles";
 import type { Indicators } from "../signal-engine/indicators";
 import { applyTargets, clusterLevels, orderBlocks, roundLevels } from "../signal-engine/targets";
 import type { MarketData, Signal } from "../signal-engine/types";
@@ -88,14 +89,21 @@ describe("applyTargets", () => {
   };
   const cfg = (mode: "fixed" | "structure", path = false, minStrength = 1): EngineConfig => ({
     ...ENGINE_CONFIG,
-    targets: { ...ENGINE_CONFIG.targets, mode, roundStepFrac: 0, pathFilter: { enabled: path, minRoomR: 1, minStrength } },
+    targets: { ...ENGINE_CONFIG.targets, mode, byStrategy: {}, roundStepFrac: 0, pathFilter: { enabled: path, minRoomR: 1, minStrength } },
   });
 
   it("fixed mode leaves levels alone but records room", () => {
     const r = applyTargets(sig, data, ind, cfg("fixed", false, 1));
     expect(r.signal.tp1).toBe(102);
     expect(r.factors.tgt_room_r).toBeCloseTo(2, 3); // (104 − 100) / 2
+    expect(r.factors.tgt_open_sky).toBe(false);
     expect(r.blocked).toBeNull();
+  });
+
+  it("open sky when no strong level is ahead", () => {
+    const r = applyTargets(sig, data, ind, cfg("fixed", false, 2)); // the 1H swing is only strength 1
+    expect(r.factors.tgt_open_sky).toBe(true);
+    expect(r.factors.tgt_room_r).toBeNull();
   });
 
   it("structure mode moves TP1 just before the swing high", () => {
@@ -110,5 +118,20 @@ describe("applyTargets", () => {
     const r = applyTargets(tight, data, ind, cfg("fixed", true, 1));
     expect(r.blocked).toMatch(/0\.50R/);
     expect(r.factors.tgt_path_blocked).toBe(true);
+  });
+});
+
+describe("silent strategies", () => {
+  it("liquidity sweep is silent by default; a group with another strategy is not", () => {
+    expect(isSilentGroup(ENGINE_CONFIG, ["liquidity_sweep"])).toBe(true);
+    expect(isSilentGroup(ENGINE_CONFIG, ["liquidity_sweep", "trend_pullback"])).toBe(false);
+    expect(isSilentGroup(ENGINE_CONFIG, [])).toBe(false);
+  });
+  it("website override flips it", () => {
+    const on = applyTelegramToggles(ENGINE_CONFIG, { liquidity_sweep: true, bogus: false });
+    expect(isSilentGroup(on, ["liquidity_sweep"])).toBe(false);
+    const off = applyTelegramToggles(ENGINE_CONFIG, { trend_pullback: false });
+    expect(isSilentGroup(off, ["trend_pullback"])).toBe(true);
+    expect(applyTelegramToggles(ENGINE_CONFIG, { liquidity_sweep: false })).toBe(ENGINE_CONFIG);
   });
 });

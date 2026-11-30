@@ -10,7 +10,7 @@ import { getKlines } from "../../services/binance.service";
 import { sendTelegramMessage } from "../../services/telegram.service";
 import type { Candle } from "../../types/index";
 import type { SignalBook } from "../book";
-import type { EngineConfig } from "../config";
+import { isSilentGroup, type EngineConfig, type StrategyName } from "../config";
 import type { Decision, MarketData } from "../types";
 import { activeEntries, applyRisk, type RiskSummary } from "./manager";
 import { hourlyReturns } from "./market";
@@ -111,12 +111,15 @@ export async function runRiskLive(
     EngineSignal.find({ sent: true, kind: "entry", status: { $in: CLOSED_FINAL }, netR: { $ne: null }, closedAt: { $ne: null } })
       .sort({ closedAt: -1 })
       .limit(200)
-      .select({ closedAt: 1, netR: 1, status: 1 })
-      .lean<Pick<EngineSignalDoc, "closedAt" | "netR" | "status">[]>(),
+      .select({ closedAt: 1, netR: 1, status: 1, strategies: 1 })
+      .lean<Pick<EngineSignalDoc, "closedAt" | "netR" | "status" | "strategies">[]>(),
     loadEvents(cfg, now, stateDoc, errors),
   ]);
-  const closed: ClosedTrade[] = closedDocs.map((d) => ({ closedAt: d.closedAt!.getTime(), netR: d.netR!, status: d.status }));
-  const active = activeEntries(book.entries);
+  // Silent (DB-only) trades don't feed the loss streak or the exposure limits.
+  const closed: ClosedTrade[] = closedDocs
+    .filter((d) => !isSilentGroup(cfg, (d.strategies ?? []) as StrategyName[]))
+    .map((d) => ({ closedAt: d.closedAt!.getTime(), netR: d.netR!, status: d.status }));
+  const active = activeEntries(book.entries, cfg);
 
   const { state, notices, btc } = stepRiskState(
     prev,

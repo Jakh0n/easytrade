@@ -6,7 +6,8 @@ import { EngineSignal, type EngineSignalDoc } from "../../models/EngineSignal";
 import { MacroEventModel } from "../../models/MacroEvent";
 import { RiskStateModel } from "../../models/RiskState";
 import { AppError } from "../../utils/AppError";
-import { ENGINE_CONFIG } from "../config";
+import { ENGINE_CONFIG, isSilentGroup, type StrategyName } from "../config";
+import { liveConfig } from "../settings";
 import { getRiskStateDoc, mergeFilters } from "./live";
 import { manualFileEvents } from "./news";
 import { PAUSE_LABEL, type Pause, type RiskFilters } from "./state";
@@ -32,7 +33,9 @@ export async function getRiskOverview(days: number) {
   const pauses = ((stateDoc.pauses as Pause[]) ?? []).filter((p) => p.until === null || p.until > now);
   const dayStart = Math.floor(now / DAY) * DAY;
 
-  const [active, blockedToday, blockedRange, closedToday, events] = await Promise.all([
+  const live = await liveConfig(cfg);
+  const audible = <T extends { strategies?: unknown }>(d: T) => !isSilentGroup(live, (d.strategies ?? []) as StrategyName[]);
+  const [activeAll, blockedToday, blockedRange, closedAll, events] = await Promise.all([
     EngineSignal.find({ sent: true, kind: "entry", status: { $in: ["pending", "open", "tp1"] } })
       .sort({ createdAt: -1 })
       .limit(50)
@@ -45,11 +48,14 @@ export async function getRiskOverview(days: number) {
       .select({ riskReason: 1, shadowStatus: 1, shadowNetR: 1 })
       .lean<Pick<EngineSignalDoc, "riskReason" | "shadowStatus" | "shadowNetR">[]>(),
     EngineSignal.find({ sent: true, kind: "entry", closedAt: { $gte: new Date(dayStart) }, netR: { $ne: null } })
-      .select({ netR: 1 })
-      .lean<Pick<EngineSignalDoc, "netR">[]>(),
+      .select({ netR: 1, strategies: 1 })
+      .lean<Pick<EngineSignalDoc, "netR" | "strategies">[]>(),
     listEvents(now - DAY, now + 14 * DAY),
   ]);
 
+  // 🔇 Silent (DB-only) signals are not exposure and not today's Telegram P&L.
+  const active = activeAll.filter(audible);
+  const closedToday = closedAll.filter(audible);
   const byReason = new Map<string, RiskFilterStat>();
   for (const b of blockedRange) {
     const reason = b.riskReason ?? "unknown";

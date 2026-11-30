@@ -9,7 +9,8 @@
  *   TP1      first cluster ≥ tp1MinStrength between tp1MinR and tp1MaxR (front-run by frontRunAtr)
  *   TP2      first cluster ≥ tp2MinStrength beyond TP1 up to tp2MaxR; none → the strategy's TP2
  *   path     first cluster ≥ pathFilter.minStrength beyond the zone: its distance in R is
- *            `tgt_room_r`; closer than pathFilter.minRoomR → `tgt_path_blocked`
+ *            `tgt_room_r`; closer than pathFilter.minRoomR → `tgt_path_blocked`; none at all →
+ *            `tgt_open_sky` (+openSkyPts confidence, added in pipeline.ts)
  *
  * Factors are recorded in every mode, so a "fixed" backtest already shows how room-to-level relates
  * to outcome.
@@ -197,6 +198,8 @@ export function applyTargets(sig: Signal, data: MarketData, ind: Indicators, cfg
   factors.tgt_room_r = room === null ? null : round(room, 3);
   factors.tgt_room_src = firstStrong ? firstStrong.sources.join("+") : null;
   factors.tgt_room_lt1 = room !== null && room < 1;
+  factors.tgt_open_sky = firstStrong === undefined;
+  if (firstStrong === undefined) reasons.push("Open sky: no strong level ahead");
   const blocked = pf.enabled && firstStrong && room !== null && room < pf.minRoomR ? `${label(firstStrong)} at ${room.toFixed(2)}R` : null;
   factors.tgt_path_blocked = blocked !== null;
 

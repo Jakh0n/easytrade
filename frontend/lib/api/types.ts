@@ -63,6 +63,9 @@ export interface EngineStatsResponse {
     enabled: boolean;
     defaultEnabled: boolean;
     isNew: boolean;
+    /** false = silent: signals saved + tracked, not posted to Telegram. */
+    telegram: boolean;
+    defaultTelegram: boolean;
     regimes: ("TREND" | "RANGE" | "HIGH_VOL")[];
   }[];
   agreement: Record<string, EngineAgreementSummary>;

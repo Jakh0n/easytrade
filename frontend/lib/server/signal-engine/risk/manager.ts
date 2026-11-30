@@ -16,7 +16,7 @@
  * WATCH messages only go through step 1 and 3 (they are not trades).
  * Confluence upgrades of already-sent signals are not reviewed (not new signals).
  */
-import type { EngineConfig } from "../config";
+import { isSilentGroup, type EngineConfig } from "../config";
 import type { BookEntry, Decision, Grade } from "../types";
 import { correlation } from "./market";
 import { blockingPause, PAUSE_LABEL, type Pause, type RiskFilters } from "./state";
@@ -57,8 +57,9 @@ export function applyRisk(decisions: Decision[], ctx: RiskContext, cfg: EngineCo
   const R = cfg.risk;
   const F = ctx.filters;
   const summary: RiskSummary = { reviewed: 0, allowed: 0, blocked: {}, downgraded: 0, replaced: [] };
+  // 🔇 Silent groups (DB + stats only) are never reviewed and never count as exposure.
   const candidates = decisions
-    .filter((d) => d.status === "send")
+    .filter((d) => d.status === "send" && !isSilentGroup(cfg, d.group.strategies))
     .sort(
       (a, b) =>
         Number(a.group.kind === "watch") - Number(b.group.kind === "watch") ||
@@ -156,7 +157,7 @@ export function applyRisk(decisions: Decision[], ctx: RiskContext, cfg: EngineCo
   return summary;
 }
 
-/** Active ENTRY signals in a book (what the exposure limits count). */
-export function activeEntries(entries: BookEntry[]): BookEntry[] {
-  return entries.filter((e) => e.kind === "entry" && ["pending", "open", "tp1"].includes(e.status));
+/** Active ENTRY signals in a book (what the exposure limits count). With `cfg`, silent groups are left out. */
+export function activeEntries(entries: BookEntry[], cfg?: EngineConfig): BookEntry[] {
+  return entries.filter((e) => e.kind === "entry" && ["pending", "open", "tp1"].includes(e.status) && !(cfg && isSilentGroup(cfg, e.strategies)));
 }

@@ -17,7 +17,7 @@ import { replyWithAiCommentary } from "../services/ai-commentary.service";
 import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../services/telegram.service";
 import { buildEngineSignalChart } from "./chart";
 import { SignalBook, applyDecisions, rawKey } from "./book";
-import { ENGINE_CONFIG, type EngineConfig, type StrategyName } from "./config";
+import { ENGINE_CONFIG, isSilentGroup, type EngineConfig, type StrategyName } from "./config";
 import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
 import { buildMarketContext } from "./context";
@@ -180,7 +180,7 @@ async function sendSignal(group: Decision["group"], replyTo: number | null | und
   return messageId;
 }
 
-async function persistDecisions(decisions: Decision[], created: Map<Decision, BookEntry>, errors: string[]): Promise<number> {
+async function persistDecisions(decisions: Decision[], created: Map<Decision, BookEntry>, cfg: EngineConfig, errors: string[]): Promise<number> {
   const telegram = engineTelegramActive();
   let sent = 0;
 
@@ -199,6 +199,12 @@ async function persistDecisions(decisions: Decision[], created: Map<Decision, Bo
         );
         if (doc?.telegramMessageId && telegram) {
           await sendTelegramMessage(formatUpgrade(d.group, added), { replyTo: doc.telegramMessageId });
+        } else if (doc && !doc.telegramMessageId && telegram && !isSilentGroup(cfg, d.group.strategies)) {
+          // A silent group just got a Telegram strategy → first message for it, with the levels being tracked.
+          const tracked = { entryZoneLow: doc.entryZoneLow, entryZoneHigh: doc.entryZoneHigh, stopLoss: doc.stopLoss, tp1: doc.tp1, tp2: doc.tp2 };
+          const group = { ...d.group, primary: { ...d.group.primary, ...(tracked as Partial<typeof d.group.primary>) } };
+          const messageId = await sendSignal(group, null);
+          await EngineSignal.updateOne({ _id: d.target.id }, { telegramMessageId: messageId });
         }
         continue;
       }
@@ -210,6 +216,7 @@ async function persistDecisions(decisions: Decision[], created: Map<Decision, Bo
       }
       if (d.status === "send" && d.risk?.replaced) await markReplaced(d, entry!, telegram);
       if (d.status !== "send") continue;
+      if (isSilentGroup(cfg, d.group.strategies)) continue; // 🔇 DB + stats only
       sent += 1;
       if (!telegram) continue;
       const messageId = await sendSignal(d.group, d.target?.kind === "watch" ? d.target.telegramMessageId : null);
@@ -474,7 +481,7 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
   }
 
   const created = applyDecisions(book, decisions, () => new mongoose.Types.ObjectId().toString());
-  const sent = await persistDecisions(decisions, created, errors);
+  const sent = await persistDecisions(decisions, created, cfg, errors);
   const updated = await updateActive(cfg, now, errors);
   const shadowUpdated = await updateShadows(cfg, now, errors).catch((e: unknown) => {
     errors.push(`shadow: ${e instanceof Error ? e.message : String(e)}`);

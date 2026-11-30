@@ -3,7 +3,7 @@
  * cooldowns and the hourly cap. Live hydrates it from MongoDB each run; the backtest keeps
  * it in memory. Both mutate it ONLY through `applyDecisions`, so the rules behave identically.
  */
-import { isNewStrategy, type EngineConfig, type StrategyName } from "./config";
+import { isNewStrategy, isSilentGroup, type EngineConfig, type StrategyName } from "./config";
 import type { BookEntry, Decision, Direction, Grade, Signal, SignalKind } from "./types";
 
 export const ACTIVE_STATUSES = new Set(["pending", "open", "tp1", "watch"]);
@@ -60,8 +60,9 @@ export class SignalBook {
     return this.entries.filter((e) => e.symbol === symbol && e.createdAt >= since && e.strategies.includes(strategy)).length;
   }
 
+  /** Telegram messages since `time` (silent groups excluded). */
   sentSince(time: number): number {
-    return this.entries.filter((e) => e.createdAt >= time).length;
+    return this.entries.filter((e) => e.createdAt >= time && !isSilentGroup(this.cfg, e.strategies)).length;
   }
 
   /** Drop entries no rule can reach any more (memory bound for long backtests). */

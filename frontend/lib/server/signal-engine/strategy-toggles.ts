@@ -17,3 +17,16 @@ export function applyStrategyToggles(cfg: EngineConfig, overrides: unknown): Eng
   }
   return changed ? { ...cfg, strategies: strategies as EngineConfig["strategies"] } : cfg;
 }
+
+/** Pure: config with each strategy's `telegram` flag replaced by the overrides (false = silent). */
+export function applyTelegramToggles(cfg: EngineConfig, overrides: unknown): EngineConfig {
+  if (!overrides || typeof overrides !== "object") return cfg;
+  const strategies = { ...cfg.strategies } as Record<StrategyName, { telegram?: boolean }>;
+  let changed = false;
+  for (const [k, v] of Object.entries(overrides)) {
+    if (!isStrategy(k) || typeof v !== "boolean" || (strategies[k].telegram !== false) === v) continue;
+    strategies[k] = { ...strategies[k], telegram: v };
+    changed = true;
+  }
+  return changed ? { ...cfg, strategies: strategies as EngineConfig["strategies"] } : cfg;
+}

@@ -42,6 +42,11 @@ interface StrategyCommon {
   isNew?: boolean;
   /** Sent signals per symbol per UTC day from this strategy (0/undefined = unlimited). */
   maxPerSymbolPerDay?: number;
+  /**
+   * false = silent: the strategy still runs, its signals are saved, tracked and counted in stats, but a group made
+   * ONLY of silent strategies is not posted to Telegram (and does not use the hourly cap). Website can override.
+   */
+  telegram?: boolean;
 }
 
 export function strategyCommon(cfg: EngineConfig, name: StrategyName): StrategyCommon {
@@ -50,6 +55,15 @@ export function strategyCommon(cfg: EngineConfig, name: StrategyName): StrategyC
 
 export function isNewStrategy(cfg: EngineConfig, name: StrategyName): boolean {
   return strategyCommon(cfg, name).isNew === true;
+}
+
+export function strategyTelegram(cfg: EngineConfig, name: StrategyName): boolean {
+  return strategyCommon(cfg, name).telegram !== false;
+}
+
+/** A group is silent (DB + stats only, no Telegram) when every strategy in it is silent. */
+export function isSilentGroup(cfg: EngineConfig, strategies: readonly StrategyName[]): boolean {
+  return strategies.length > 0 && strategies.every((s) => !strategyTelegram(cfg, s));
 }
 
 export const ENGINE_CONFIG = {
@@ -201,6 +215,8 @@ export const ENGINE_CONFIG = {
 
     liquidity_sweep: {
       enabled: true,
+      /** Silent since 2026-11-30: −128R / PF 0.68 on 40 coins × 180d in every TP variant. Still runs for stats. */
+      telegram: false,
       /** Equal highs/lows: ≥ `equalMinTouches` 1H swing points within `equalTolAtr` × ATR(1H). */
       equalMinTouches: 2,
       equalTolAtr: 0.15,
@@ -473,7 +489,7 @@ export const ENGINE_CONFIG = {
   },
 
   /** Website/backtest "with vs without" table: boolean feature keys starting with these prefixes. */
-  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div"] as string[], minSignals: 10 },
+  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1"] as string[], minSignals: 10 },
 
   // ───────────── Confluence ─────────────
   confluence: {
@@ -510,7 +526,13 @@ export const ENGINE_CONFIG = {
      */
     mode: "fixed" as "fixed" | "structure",
     /** Per-strategy override of `mode`. */
-    byStrategy: {} as Partial<Record<StrategyName, "fixed" | "structure">>,
+    byStrategy: {
+      // 2026-11-30 A/B (40 coins × 180d): structure ≥ fixed in BOTH halves for these four.
+      trend_pullback: "structure",
+      breakout_retest: "structure",
+      session_breakout: "structure",
+      relative_strength: "structure",
+    } as Partial<Record<StrategyName, "fixed" | "structure">>,
     /** Points per level source. Levels within `mergeAtr1h` × ATR(1H) merge; 2+ independent kinds (swings ≈ daily/weekly H/L count once) → +1 (max 3). */
     strength: { pw: 3, pd: 2, equal: 2, swing4h: 2, swing1h: 1, ob1h: 1, round: 1, wall: 1 } as Record<string, number>,
     mergeAtr1h: 0.2,
@@ -541,6 +563,11 @@ export const ENGINE_CONFIG = {
      * signal rejected (status rejected_rr). Works in both modes; it never moves levels.
      */
     pathFilter: { enabled: false, minRoomR: 1, minStrength: 2 },
+    /**
+     * "Open sky": no strength ≥ pathFilter.minStrength level ahead at all (new highs / lows). Confidence + this.
+     * 2026-11-30 A/B: +0.14R/trade, PF 1.36 vs −0.05R for the rest. Factor `tgt_open_sky`.
+     */
+    openSkyPts: 8,
   },
 
   // ───────────── Dedup / cooldown ─────────────

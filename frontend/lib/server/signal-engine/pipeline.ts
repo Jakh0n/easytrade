@@ -7,7 +7,7 @@
  *   decide:          cooldown → path-blocked / R:R check → opposite-direction suppression → confluence grading
  *                    (merge into one group) → anti-late → hourly cap
  */
-import { STRATEGY_LABELS, strategyCommon, type EngineConfig, type StrategyName } from "./config";
+import { STRATEGY_LABELS, isSilentGroup, strategyCommon, type EngineConfig, type StrategyName } from "./config";
 import { gradeForGroup, rawKey, type SignalBook } from "./book";
 import { dataFactors } from "./data-factors";
 import { commonFactors, supportingFactors } from "./factors";
@@ -65,7 +65,7 @@ export function evaluateSymbol(data: MarketData, cfg: EngineConfig, ctx?: Market
     const extra = dataFactors(sig, data, ind, cfg);
     signals.push({
       ...sig,
-      confidence: Math.max(0, Math.min(100, sig.confidence + support.points + extra.points)),
+      confidence: Math.max(0, Math.min(100, sig.confidence + support.points + extra.points + (tgt?.factors.tgt_open_sky === true ? cfg.targets.openSkyPts : 0))),
       reasons: [...sig.reasons, ...(tgt?.reasons ?? []), ...support.reasons, ...extra.reasons],
       factors: { ...sig.factors, ...(tgt?.factors ?? {}), ...support.factors, ...extra.factors, tgt_blocked_note: tgt?.blocked ?? null },
     });
@@ -230,6 +230,7 @@ export function decide(evals: SymbolEvaluation[], book: SignalBook, now: number,
     );
   let room = cfg.cooldown.maxPerHour - book.sentSince(now - 3_600_000);
   for (const d of sendable) {
+    if (isSilentGroup(cfg, d.group.strategies)) continue; // DB/stats only — no Telegram slot used
     if (room > 0) room -= 1;
     else {
       d.status = "capped" as DecisionStatus;

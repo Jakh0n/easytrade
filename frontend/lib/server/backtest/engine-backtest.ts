@@ -6,7 +6,7 @@
  * Lifecycle outcomes are simulated on the 5m candles AFTER t.
  */
 import { SignalBook, applyDecisions } from "../signal-engine/book";
-import type { EngineConfig } from "../signal-engine/config";
+import { isSilentGroup, type EngineConfig } from "../signal-engine/config";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "../signal-engine/lifecycle";
 import { buildMarketContext } from "../signal-engine/context";
 import { decide, evaluateSymbol } from "../signal-engine/pipeline";
@@ -221,7 +221,7 @@ export function runEngineBacktest(
     if (riskOpts) {
       const closed: ClosedTrade[] = trades
         .slice(-400)
-        .filter((x) => x.filledAt !== null && x.closedAt !== null && x.closedAt <= t && x.netR !== null && FINAL_FILLED.has(x.status))
+        .filter((x) => x.filledAt !== null && x.closedAt !== null && x.closedAt <= t && x.netR !== null && FINAL_FILLED.has(x.status) && !isSilentGroup(cfg, x.strategies))
         .map((x) => ({ closedAt: x.closedAt!, netR: x.netR!, status: x.status }));
       const step = stepRiskState(
         riskState,
@@ -234,7 +234,7 @@ export function runEngineBacktest(
       for (const p of riskState.pauses) pauseSteps[p.kind] = (pauseSteps[p.kind] ?? 0) + 1;
       const summary = applyRisk(
         decisions,
-        { now: t, pauses: riskState.pauses, filters, active: activeEntries(book.entries), sectorOf, returns: (sym) => returnsAt(sym, t) },
+        { now: t, pauses: riskState.pauses, filters, active: activeEntries(book.entries, cfg), sectorOf, returns: (sym) => returnsAt(sym, t) },
         cfg,
       );
       replaced = summary.replaced;

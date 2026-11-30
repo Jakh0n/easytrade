@@ -117,26 +117,24 @@ function StrategyName({ label, isNew }: { label: string; isNew: boolean }) {
 
 function StrategyTogglesPanel({ data }: { data: EngineStatsResponse }) {
   const update = useUpdateEngineStrategies();
-  const toggle = (id: EngineStrategyId, enabled: boolean) =>
-    update.mutate(
-      { [id]: !enabled },
-      {
-        onSuccess: () => toast.success("Saqlandi — keyingi cron (≤1 daqiqa) dan qo'llanadi"),
-        onError: (e) => toast.error(e instanceof ApiError ? e.message : "Xato"),
-      },
-    );
+  const save = (body: Parameters<typeof update.mutate>[0]) =>
+    update.mutate(body, {
+      onSuccess: () => toast.success("Saqlandi — keyingi cron (≤1 daqiqa) dan qo'llanadi"),
+      onError: (e) => toast.error(e instanceof ApiError ? e.message : "Xato"),
+    });
   return (
     <Panel title="Strategiyalarni yoqish / o'chirish (admin)" bodyClassName="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
       {data.strategies.map((st) => (
-        <label key={st.id} className="flex cursor-pointer items-start gap-3 rounded-md border border-border px-3 py-2 hover:bg-muted/40">
+        <div key={st.id} className="flex items-start gap-3 rounded-md border border-border px-3 py-2">
           <input
             type="checkbox"
-            className="mt-1 size-4 accent-primary"
+            aria-label={`${st.label}: yoqish`}
+            className="mt-1 size-4 cursor-pointer accent-primary"
             checked={st.enabled}
             disabled={update.isPending}
-            onChange={() => toggle(st.id, st.enabled)}
+            onChange={() => save({ strategies: { [st.id]: !st.enabled } })}
           />
-          <span className="min-w-0">
+          <span className="min-w-0 flex-1">
             <span className="block text-sm font-medium">
               <StrategyName label={st.label} isNew={st.isNew} />
             </span>
@@ -144,12 +142,26 @@ function StrategyTogglesPanel({ data }: { data: EngineStatsResponse }) {
               {st.regimes.length ? st.regimes.join(" · ") : "hech qaysi rejimda"}
               {st.enabled !== st.defaultEnabled && ` · config: ${st.defaultEnabled ? "yoqiq" : "o'chiq"}`}
             </span>
+            <label className="mt-1.5 flex w-fit cursor-pointer items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                className="size-3.5 accent-primary"
+                checked={st.telegram}
+                disabled={update.isPending || !st.enabled}
+                onChange={() => save({ telegram: { [st.id]: !st.telegram } })}
+              />
+              <span className={st.telegram ? "" : "text-muted-foreground"}>
+                {st.telegram ? "Telegram'ga yuboradi" : "🔇 Jim — faqat DB + statistika"}
+              </span>
+              {st.telegram !== st.defaultTelegram && <span className="text-muted-foreground">(config: {st.defaultTelegram ? "yuboradi" : "jim"})</span>}
+            </label>
           </span>
-        </label>
+        </div>
       ))}
       <p className="text-xs text-muted-foreground sm:col-span-2 lg:col-span-3">
-        O&apos;chirilgan strategiya yangi signal bermaydi; ochiq signallari kuzatilishda davom etadi. 🆕 = yangi strategiya: faqat
-        yangi strategiyalardan kelgan signal Grade C dan oshmaydi.
+        O&apos;chirilgan strategiya yangi signal bermaydi; ochiq signallari kuzatilishda davom etadi. 🔇 Jim strategiya ishlaydi va
+        natijasi statistikada ko&apos;rinadi, lekin faqat jim strategiyalardan iborat signal Telegram&apos;ga yuborilmaydi (boshqa
+        strategiya qo&apos;shilsa — yuboriladi). 🆕 = yangi strategiya: faqat yangi strategiyalardan kelgan signal Grade C dan oshmaydi.
       </p>
     </Panel>
   );

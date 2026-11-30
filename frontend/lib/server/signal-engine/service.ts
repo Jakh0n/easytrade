@@ -1,7 +1,7 @@
 import { env } from "../config/env";
 import { EngineSignal, type EngineSignalDoc } from "../models/EngineSignal";
 import { isTelegramConfigured } from "../services/telegram.service";
-import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, type Regime, type StrategyName } from "./config";
+import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, strategyTelegram, type Regime, type StrategyName } from "./config";
 import { liveConfig } from "./settings";
 import { agreementStats, breakdown, factorStats, type AgreementSummary, type FactorStat, type StatsBreakdown, type TradeRow } from "./stats";
 
@@ -29,7 +29,7 @@ export interface EngineStatsResponse {
   /** Non-sent decisions per primary strategy: how often anti-late / R:R / conflicts / cap filtered. */
   filtered: Record<string, Record<string, number>>;
   watches: { total: number; upgraded: number };
-  strategies: { id: StrategyName; label: string; enabled: boolean; defaultEnabled: boolean; isNew: boolean; regimes: Regime[] }[];
+  strategies: { id: StrategyName; label: string; enabled: boolean; defaultEnabled: boolean; isNew: boolean; telegram: boolean; defaultTelegram: boolean; regimes: Regime[] }[];
   /** New strategies: how often an old strategy agreed and how those signals did. */
   agreement: Record<string, AgreementSummary>;
   /** Signals WITH vs WITHOUT each boolean data factor. */
@@ -65,6 +65,8 @@ export async function getEngineStats(days: number): Promise<EngineStatsResponse>
       enabled: cfg.strategies[id].enabled,
       defaultEnabled: ENGINE_CONFIG.strategies[id].enabled,
       isNew: isNewStrategy(cfg, id),
+      telegram: strategyTelegram(cfg, id),
+      defaultTelegram: strategyTelegram(ENGINE_CONFIG, id),
       regimes: (Object.keys(cfg.routing) as Regime[]).filter((r) => cfg.routing[r].includes(id)),
     })),
     telegram: { configured: isTelegramConfigured(), enabled: env.ENGINE_TELEGRAM_ENABLED },

@@ -4,7 +4,8 @@
  *   npm run backtest:targets                                  # universe40.txt (or CORE_20), last 180 days
  *   npm run backtest:targets -- --days 90 --symbols BTCUSDT,ETHUSDT
  *
- * Variants: A fixed (current live) · B fixed + path filter · C structure · D structure + path filter.
+ * Variants: A fixed (old live) · B fixed + path filter · C structure · D structure + path filter ·
+ * E = ENGINE_CONFIG as it is now (per-strategy modes, open-sky bonus, silent strategies).
  * Prints totals, both halves of the period, per strategy, and — from A — outcome by room to the first
  * strong level (so the path filter can be judged without re-running anything).
  */
@@ -14,7 +15,7 @@ import path from "node:path";
 import { runEngineBacktest, type BacktestSignal } from "../backtest/engine-backtest";
 import { loadSymbolHistory, type SymbolHistory } from "../backtest/engine-data";
 import { CACHE_DIR, CORE_20, loadCandles } from "../backtest/live-strategies";
-import { ENGINE_CONFIG, STRATEGY_LABELS, type EngineConfig, type StrategyName } from "../signal-engine/config";
+import { ENGINE_CONFIG, STRATEGY_LABELS, isSilentGroup, type EngineConfig, type StrategyName } from "../signal-engine/config";
 import { summarize, type StrategySummary } from "../signal-engine/stats";
 
 function arg(name: string): string | undefined {
@@ -27,8 +28,14 @@ const uniFile = path.join(CACHE_DIR, "universe40.txt");
 const defaultSymbols = existsSync(uniFile) ? readFileSync(uniFile, "utf8").split(",") : CORE_20;
 const symbols = (arg("symbols")?.split(",") ?? defaultSymbols).map((s) => s.trim().toUpperCase()).filter(Boolean);
 
+/** Every strategy on one mode (byStrategy cleared), no open-sky bonus, Liquidity Sweep posting — the pre-2026-11-30 baseline family. */
 function variant(mode: "fixed" | "structure", path: boolean): EngineConfig {
-  return { ...ENGINE_CONFIG, targets: { ...ENGINE_CONFIG.targets, mode, pathFilter: { ...ENGINE_CONFIG.targets.pathFilter, enabled: path } } };
+  const strategies = { ...ENGINE_CONFIG.strategies, liquidity_sweep: { ...ENGINE_CONFIG.strategies.liquidity_sweep, telegram: true } };
+  return {
+    ...ENGINE_CONFIG,
+    strategies,
+    targets: { ...ENGINE_CONFIG.targets, mode, byStrategy: {}, openSkyPts: 0, pathFilter: { ...ENGINE_CONFIG.targets.pathFilter, enabled: path } },
+  };
 }
 
 const fmt = (x: number, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : x === Infinity ? "∞" : "—");
@@ -54,10 +61,11 @@ async function main(): Promise<void> {
   const btc1h = await loadCandles("BTCUSDT", "1h", start - warmupMs, end);
 
   const VARIANTS = [
-    ["A fixed (live now)", variant("fixed", false)],
+    ["A fixed (old live)", variant("fixed", false)],
     ["B fixed + path filter", variant("fixed", true)],
     ["C structure TPs", variant("structure", false)],
     ["D structure + path filter", variant("structure", true)],
+    ["E live config (now)", ENGINE_CONFIG],
   ] as const;
   const results: Record<string, BacktestSignal[]> = {};
   for (const [name, cfg] of VARIANTS) {
@@ -74,6 +82,18 @@ async function main(): Promise<void> {
     console.log(line("   1st half", summarize(rows.filter((t) => t.createdAt < mid))));
     console.log(line("   2nd half", summarize(rows.filter((t) => t.createdAt >= mid))));
   }
+
+  const audible = (rows: BacktestSignal[], cfg: EngineConfig) => rows.filter((t) => !isSilentGroup(cfg, t.strategies));
+  console.log(`\nTELEGRAM ONLY (silent groups left out)\n${HEAD}`);
+  for (const [name, cfg] of VARIANTS) {
+    const rows = audible(results[name]!, cfg);
+    console.log(line(name, summarize(rows)));
+    console.log(line("   1st half", summarize(rows.filter((t) => t.createdAt < mid))));
+    console.log(line("   2nd half", summarize(rows.filter((t) => t.createdAt >= mid))));
+  }
+  const e = results["E live config (now)"]!;
+  console.log(line("E: open sky", summarize(e.filter((t) => t.features.tgt_open_sky === true))));
+  console.log(line("E: not open sky", summarize(e.filter((t) => t.features.tgt_open_sky === false))));
 
   console.log(`\nPER STRATEGY (credited when it took part)\n${HEAD}`);
   for (const s of Object.keys(STRATEGY_LABELS) as StrategyName[]) {

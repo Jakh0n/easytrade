@@ -5,6 +5,7 @@ import { marketLine } from "./breadth";
 import { formatExplanation, strategyWhy } from "./explain";
 import { formatChartRead } from "./analyst/explain";
 import type { GroupedSignal } from "./types";
+import { formatVobCard } from "./vob-format";
 
 function esc(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -52,7 +53,8 @@ export function formatEntryCore(g: GroupedSignal): string {
 /** "Nega kirildi" block (why / confirmations / risks) + "📊 Chart tahlili" (analyst), Uzbek. */
 export function formatEntryWhy(g: GroupedSignal): string {
   const chart = formatChartRead(g.factors, g.direction, esc, fmtPrice);
-  return chart ? `${formatExplanation(g, esc)}\n\n${chart}` : formatExplanation(g, esc);
+  const vob = formatVobCard(g, esc, fmtPrice);
+  return [formatExplanation(g, esc), chart, vob].filter(Boolean).join("\n\n");
 }
 
 export function formatEntry(g: GroupedSignal): string {
@@ -142,4 +144,31 @@ export function formatUpdate(event: LifecycleEvent, ctx: UpdateContext): string 
       break;
   }
   return text && `${text}\n<i>${ctx.direction === "long" ? "LONG" : "SHORT"} · ${esc(ctx.symbol)}</i>`;
+}
+
+/** Events that count as a success for the "✅ Natijalar" topic: a target hit, or a final close in profit. */
+export function isSuccessEvent(event: LifecycleEvent, resultR: number | null): boolean {
+  if (event === "tp1" || event === "tp2") return true;
+  return (event === "trail" || event === "be" || event === "timeout") && resultR !== null && resultR > 0;
+}
+
+/** Post for the results topic (one success event of one signal). `link` = the original signal message. */
+export function formatResultPost(event: LifecycleEvent, ctx: UpdateContext & { strategy: string; link: string | null }): string | null {
+  if (!isSuccessEvent(event, ctx.state.resultR)) return null;
+  const r = ctx.state.resultR;
+  const t1 = tp1R(ctx);
+  const head =
+    event === "tp1"
+      ? `🎯 <b>TP1</b>${t1 !== null ? ` · ${fmtR(t1)}` : ""} — ${Math.round(ctx.tp1ClosePct * 100)}% yopildi, stop BE`
+      : event === "tp2"
+        ? `🎯🎯 <b>TP2</b> — to'liq yopildi${r !== null ? ` · <b>${fmtR(r)}</b>` : ""}`
+        : `🏁 <b>Foyda bilan yopildi</b>${r !== null ? ` · <b>${fmtR(r)}</b>` : ""}`;
+  const label = STRATEGY_LABELS[ctx.strategy as StrategyName] ?? ctx.strategy;
+  const lines = [
+    `✅ <b>${esc(ctx.symbol)}</b> ${ctx.direction === "long" ? "LONG" : "SHORT"} · Futures`,
+    head,
+    `<i>${esc(label)}</i>`,
+  ];
+  if (ctx.link) lines.push(`<a href="${ctx.link}">Signalni ko'rish →</a>`);
+  return lines.join("\n");
 }

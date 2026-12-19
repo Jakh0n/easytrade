@@ -39,6 +39,20 @@ const envSchema = z.object({
   MTF_SIGNALS_ENABLED: boolFromEnv(true),
   /** Haftalik momentum savati (market-neutral, dushanba UTC). */
   MOMENTUM_SIGNALS_ENABLED: boolFromEnv(true),
+  /** Funding carry savati (market-neutral, har 3 kunda 00:15 UTC, PAPER). */
+  CARRY_SIGNALS_ENABLED: boolFromEnv(true),
+  /** Funding carry → Telegram (Futures topic). Off since 2026-12-10: savat — oddiy "kir" signali emas; paper kuzatiladi. */
+  CARRY_TELEGRAM_ENABLED: boolFromEnv(false),
+  /** Swing 4H breakout (14 kunlik high/low, SL 3 ATR, TP1 50% + 5 ATR trailing): har 4H yopilishida. */
+  SWING_SIGNALS_ENABLED: boolFromEnv(true),
+  /** Swing → Telegram. O'chirilgan 2026-12-15 (foydalanuvchi: 14 kunlik high breakout kerak emas); faqat paper kuzatiladi. */
+  SWING_TELEGRAM_ENABLED: boolFromEnv(false),
+  /** Trend pullback SHORT (4H, downtrendda EMA20 ga qaytish) — Swing sikli ichida, PAPER. Qo'shildi 2026-12-19. */
+  PULLBACK_SHORT_ENABLED: boolFromEnv(true),
+  /** Trend pullback SHORT → Telegram. Paper kuzatuv (30+ yopilgan savdo) tugaguncha o'chiq. */
+  PULLBACK_SHORT_TELEGRAM_ENABLED: boolFromEnv(false),
+  /** "⭐ Top signallar": manbalardan kuniga 1–3 ta eng kuchlisi alohida topic'ga (grafik bilan). */
+  TOP_SIGNALS_ENABLED: boolFromEnv(true),
   /** Bozor rejimi filtri (BTC / TOTAL3 / BTC.D proxy) — strategiyaga mos bo'lmagan tomondagi signallar yuborilmaydi. */
   MARKET_REGIME_FILTER_ENABLED: boolFromEnv(true),
   /** Yuqori timeframe tasdig'i va SMC ehtimollik modeli (backtest bilan tanlangan). */
@@ -47,10 +61,23 @@ const envSchema = z.object({
   ENGINE_SIGNALS_ENABLED: boolFromEnv(true),
   /** Engine v2 → Telegram. Set "false" to only save signals to the DB (/engine page). */
   ENGINE_TELEGRAM_ENABLED: boolFromEnv(true),
-  /** DEX scanner (Solana, `lib/server/dex`): /api/dex/run does nothing when false. */
-  DEX_SIGNALS_ENABLED: boolFromEnv(true),
-  /** DEX scanner → Telegram (same chat as the engine). "false" = paper trades on /dex only. */
-  DEX_TELEGRAM_ENABLED: boolFromEnv(true),
+  /**
+   * TELEGRAM_CHANNEL_ID is a group with Topics: every message goes into its topic (📈 Futures / 💰 Spot).
+   * The bot creates missing topics itself (admin + "Manage topics"); POST /api/telegram/topics sets them up at once.
+   */
+  TELEGRAM_TOPICS_ENABLED: boolFromEnv(false),
+  /** Optional fixed topic ids (otherwise the bot's own, stored in Mongo). */
+  TELEGRAM_TOPIC_TOP_ID: z.coerce.number().int().positive().optional(),
+  TELEGRAM_TOPIC_FUTURES_ID: z.coerce.number().int().positive().optional(),
+  TELEGRAM_TOPIC_SPOT_ID: z.coerce.number().int().positive().optional(),
+  /** "✅ Natijalar" topic: TP hits and profitable closes of Futures (engine v2) signals. */
+  TELEGRAM_TOPIC_RESULTS_ID: z.coerce.number().int().positive().optional(),
+  /** "📰 Yangiliklar" topic (crypto news, Binance listings, macro reminders). */
+  TELEGRAM_TOPIC_NEWS_ID: z.coerce.number().int().positive().optional(),
+  /** News reader (`lib/server/news`), run from the engine cron every 5 minutes. */
+  NEWS_ENABLED: boolFromEnv(true),
+  /** News → Telegram. "false" = only stored in the DB. */
+  NEWS_TELEGRAM_ENABLED: boolFromEnv(true),
   /** /api/signals/run ni himoyalaydi: `Authorization: Bearer <CRON_SECRET>`. */
   CRON_SECRET: z.string().min(16).optional(),
   /** true bo'lsa yangi foydalanuvchilar ro'yxatdan o'ta oladi (default: faqat birinchisi). */

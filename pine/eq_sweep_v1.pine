@@ -1,0 +1,291 @@
+//@version=6
+// EQH / EQL + Sweep + Neckline Break: v1 (run on the 4H chart, SOLUSDT.P)
+// No repainting:
+//   - swings come from ta.pivothigh/low and are used only L bars after the peak
+//   - the 1D filter uses the previous completed day ([1] + lookahead_on)
+//   - all state changes are gated by barstate.isconfirmed (bar close only)
+strategy("EQH/EQL Sweep + Neckline Break v1", shorttitle = "EQ Sweep", overlay = true,
+     initial_capital = 10000, commission_type = strategy.commission.percent, commission_value = 0.05,
+     slippage = 3, pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false,
+     max_lines_count = 500, max_labels_count = 500, max_bars_back = 500)
+
+// ═════════════ Inputs ═════════════
+grpS = "1 · Structure"
+L         = input.int(2, "Swing bars left/right", minval = 1, group = grpS, tooltip = "2 = a swing is confirmed 2 closed bars after the peak")
+atrLen    = input.int(14, "ATR length", minval = 1, group = grpS)
+eqTol     = input.float(0.2, "Equal tolerance (× ATR)", minval = 0.0, step = 0.05, group = grpS)
+minSep    = input.int(6, "Min bars between the two peaks", minval = 3, group = grpS)
+maxSep    = input.int(60, "Max bars between the two peaks", minval = 5, maxval = 200, group = grpS)
+trigWin   = input.int(20, "Bars allowed to break the neckline", minval = 1, group = grpS)
+needSweep = input.bool(false, "Trade only after a sweep (scenario 2)", group = grpS)
+
+grpE = "2 · Entry"
+entryMode  = input.string("Close", "Entry type", options = ["Close", "Retest"], group = grpE, tooltip = "Close = market at next open after the neckline close. Retest = limit order at the neckline.")
+retestBars = input.int(6, "Retest: bars to wait for fill", minval = 1, group = grpE)
+doLong     = input.bool(true, "Longs (EQL)", group = grpE)
+doShort    = input.bool(true, "Shorts (EQH)", group = grpE)
+
+grpX = "3 · Exits"
+slBuf   = input.float(0.1, "Stop buffer (× ATR)", minval = 0.0, step = 0.05, group = grpX)
+tpMode  = input.string("Fixed R", "Target", options = ["Fixed R", "Measured move", "Next swing"], group = grpX)
+tpR     = input.float(2.0, "Fixed R target (also the fallback)", minval = 0.5, step = 0.25, group = grpX)
+minTpR  = input.float(1.0, "Skip trade if target < this many R", minval = 0.0, step = 0.25, group = grpX)
+beR     = input.float(0.0, "Move stop to break-even at +R (0 = off)", minval = 0.0, step = 0.25, group = grpX)
+partPct = input.int(0, "Partial take-profit % (0 = off)", minval = 0, maxval = 90, group = grpX)
+partR   = input.float(1.0, "Partial at +R", minval = 0.25, step = 0.25, group = grpX)
+
+grpF = "4 · Context filter"
+htfMode = input.string("Align", "1D trend filter", options = ["Off", "Align"], group = grpF, tooltip = "Align: longs only if yesterday's 1D close > 1D EMA, shorts only if below")
+htfLen  = input.int(50, "1D EMA length", minval = 1, group = grpF)
+
+grpR = "5 · Risk"
+riskPct = input.float(1.0, "Risk per trade (% of equity)", minval = 0.1, step = 0.25, group = grpR)
+costPct = input.float(0.15, "Cost buffer in sizing (% of price)", minval = 0.0, step = 0.01, group = grpR, tooltip = "Round-trip fees + slippage, so a stop-out costs about riskPct in total")
+maxLev  = input.float(5.0, "Max notional / equity", minval = 0.5, step = 0.5, group = grpR)
+maxWeek = input.int(3, "Max new trades per week", minval = 1, group = grpR)
+
+grpD = "6 · Test window (in-sample / out-of-sample)"
+tStart = input.time(timestamp("2021-01-01T00:00:00"), "From", group = grpD)
+tEnd   = input.time(timestamp("2099-01-01T00:00:00"), "To", group = grpD)
+
+// ═════════════ Core series ═════════════
+atr   = ta.atr(atrLen)
+inWin = time >= tStart and time < tEnd
+bool conf = barstate.isconfirmed
+
+dClose = request.security(syminfo.tickerid, "D", close[1], lookahead = barmerge.lookahead_on)
+dEma   = request.security(syminfo.tickerid, "D", ta.ema(close, htfLen)[1], lookahead = barmerge.lookahead_on)
+htfLongOk  = htfMode == "Off" or dClose > dEma
+htfShortOk = htfMode == "Off" or dClose < dEma
+
+ph = ta.pivothigh(high, L, L)
+pl = ta.pivotlow(low, L, L)
+
+var swingHighs = array.new<float>()
+var swingLows  = array.new<float>()
+
+// nearest confirmed swing low below px (target for shorts)
+nearestBelow(float px) =>
+    float best = na
+    for v in swingLows
+        if v < px and (na(best) or v > best)
+            best := v
+    best
+
+// nearest confirmed swing high above px (target for longs)
+nearestAbove(float px) =>
+    float best = na
+    for v in swingHighs
+        if v > px and (na(best) or v < best)
+            best := v
+    best
+
+placeExits(string id, float stopPx, float tp, float partPx, bool usePart) =>
+    if usePart
+        strategy.exit(id + " P", id, qty_percent = partPct, stop = stopPx, limit = partPx)
+    strategy.exit(id + " X", id, stop = stopPx, limit = tp)
+
+// ═════════════ State ═════════════
+var float prevPH  = na
+var int   prevPHi = na
+var float prevPL  = na
+var int   prevPLi = na
+
+// short setup (EQH)
+var bool  sOn    = false
+var float sTop   = na   // higher of the two peaks
+var float sNeck  = na   // lowest low between the peaks
+var float sExt   = na   // highest high since the pattern (incl. sweep wicks)
+var bool  sSwept = false
+var int   sBar   = na
+var line  sLn    = na
+
+// long setup (EQL)
+var bool  lOn    = false
+var float lBot   = na
+var float lNeck  = na
+var float lExt   = na
+var bool  lSwept = false
+var int   lBar   = na
+var line  lLn    = na
+
+// orders / trade
+var string pendId    = ""
+var int    pendLeft  = 0
+var float  tEntry    = na
+var float  tStop     = na
+var float  tTP       = na
+var float  tRisk     = na
+var bool   tPartDone = false
+var int    weekCount = 0
+bool fired = false
+
+if timeframe.change("W")
+    weekCount := 0
+
+// pending order bookkeeping
+if conf and pendId != ""
+    if strategy.position_size != 0
+        pendId := ""
+    else
+        pendLeft -= 1
+        if pendLeft <= 0
+            strategy.cancel(pendId)
+            pendId := ""
+
+// ═════════════ Detect EQH ═════════════
+if conf and not na(ph)
+    int p2i = bar_index - L
+    if not na(prevPH)
+        int sep = p2i - prevPHi
+        if sep >= minSep and sep <= maxSep and math.abs(ph - prevPH) <= eqTol * atr
+            float lo = 1e20
+            float hi = -1e20
+            for k = L + 1 to L + sep - 1
+                lo := math.min(lo, low[k])
+                hi := math.max(hi, high[k])
+            if hi < math.min(ph, prevPH)
+                sOn    := true
+                sTop   := math.max(ph, prevPH)
+                sNeck  := lo
+                sExt   := sTop
+                sBar   := p2i
+                sSwept := ph > prevPH and close[L] < prevPH   // 2nd peak wicked above the 1st and closed back below
+                line.new(prevPHi, prevPH, p2i, ph, color = color.red, width = 2)
+                label.new(p2i, sTop, sSwept ? "EQH (sweep)" : "EQH", style = label.style_label_down, color = color.red, textcolor = color.white, size = size.tiny)
+                sLn := line.new(p2i, sNeck, bar_index, sNeck, color = color.orange, style = line.style_dashed)
+    array.push(swingHighs, ph)
+    if array.size(swingHighs) > 30
+        array.shift(swingHighs)
+    prevPH  := ph
+    prevPHi := p2i
+
+// ═════════════ Detect EQL ═════════════
+if conf and not na(pl)
+    int p2i = bar_index - L
+    if not na(prevPL)
+        int sep = p2i - prevPLi
+        if sep >= minSep and sep <= maxSep and math.abs(pl - prevPL) <= eqTol * atr
+            float lo = 1e20
+            float hi = -1e20
+            for k = L + 1 to L + sep - 1
+                lo := math.min(lo, low[k])
+                hi := math.max(hi, high[k])
+            if lo > math.max(pl, prevPL)
+                lOn    := true
+                lBot   := math.min(pl, prevPL)
+                lNeck  := hi
+                lExt   := lBot
+                lBar   := p2i
+                lSwept := pl < prevPL and close[L] > prevPL
+                line.new(prevPLi, prevPL, p2i, pl, color = color.green, width = 2)
+                label.new(p2i, lBot, lSwept ? "EQL (sweep)" : "EQL", style = label.style_label_up, color = color.green, textcolor = color.white, size = size.tiny)
+                lLn := line.new(p2i, lNeck, bar_index, lNeck, color = color.orange, style = line.style_dashed)
+    array.push(swingLows, pl)
+    if array.size(swingLows) > 30
+        array.shift(swingLows)
+    prevPL  := pl
+    prevPLi := p2i
+
+// ═════════════ Short: track + trigger ═════════════
+if conf and sOn
+    line.set_x2(sLn, bar_index)
+    sExt := math.max(sExt, high)
+    if close > sTop
+        sOn := false   // scenario 3: real breakout, short idea dead
+        label.new(bar_index, high, "BO", style = label.style_label_down, color = color.gray, textcolor = color.white, size = size.tiny)
+    else
+        if high > sTop
+            sSwept := true
+            label.new(bar_index, high, "SW", style = label.style_label_down, color = color.purple, textcolor = color.white, size = size.tiny)
+        if close < sNeck
+            sOn := false
+            bool busy = strategy.position_size != 0 or pendId != "" or fired
+            if doShort and inWin and htfShortOk and (not needSweep or sSwept) and not busy and weekCount < maxWeek
+                float ent = entryMode == "Close" ? close : sNeck
+                float stp = sExt + slBuf * atr
+                float r   = stp - ent
+                float tp = switch tpMode
+                    "Fixed R"       => ent - tpR * r
+                    "Measured move" => sNeck - (sTop - sNeck)
+                    => nz(nearestBelow(ent - minTpR * r), ent - tpR * r)
+                if r > 0 and (ent - tp) / r >= minTpR
+                    float qty = math.min(strategy.equity * riskPct / 100 / (r + ent * costPct / 100), strategy.equity * maxLev / ent)
+                    string cmt = sSwept ? "EQH sweep" : "EQH reject"
+                    if entryMode == "Close"
+                        strategy.entry("S", strategy.short, qty = qty, comment = cmt)
+                    else
+                        strategy.entry("S", strategy.short, qty = qty, limit = ent, comment = cmt)
+                    placeExits("S", stp, tp, ent - partR * r, partPct > 0)
+                    tEntry    := ent
+                    tStop     := stp
+                    tTP       := tp
+                    tRisk     := r
+                    pendId    := "S"
+                    pendLeft  := entryMode == "Close" ? 1 : retestBars
+                    fired     := true
+                    weekCount += 1
+        else if bar_index - sBar > trigWin
+            sOn := false   // no neckline break in time
+
+// ═════════════ Long: track + trigger ═════════════
+if conf and lOn
+    line.set_x2(lLn, bar_index)
+    lExt := math.min(lExt, low)
+    if close < lBot
+        lOn := false
+        label.new(bar_index, low, "BO", style = label.style_label_up, color = color.gray, textcolor = color.white, size = size.tiny)
+    else
+        if low < lBot
+            lSwept := true
+            label.new(bar_index, low, "SW", style = label.style_label_up, color = color.purple, textcolor = color.white, size = size.tiny)
+        if close > lNeck
+            lOn := false
+            bool busy = strategy.position_size != 0 or pendId != "" or fired
+            if doLong and inWin and htfLongOk and (not needSweep or lSwept) and not busy and weekCount < maxWeek
+                float ent = entryMode == "Close" ? close : lNeck
+                float stp = lExt - slBuf * atr
+                float r   = ent - stp
+                float tp = switch tpMode
+                    "Fixed R"       => ent + tpR * r
+                    "Measured move" => lNeck + (lNeck - lBot)
+                    => nz(nearestAbove(ent + minTpR * r), ent + tpR * r)
+                if r > 0 and (tp - ent) / r >= minTpR
+                    float qty = math.min(strategy.equity * riskPct / 100 / (r + ent * costPct / 100), strategy.equity * maxLev / ent)
+                    string cmt = lSwept ? "EQL sweep" : "EQL reject"
+                    if entryMode == "Close"
+                        strategy.entry("L", strategy.long, qty = qty, comment = cmt)
+                    else
+                        strategy.entry("L", strategy.long, qty = qty, limit = ent, comment = cmt)
+                    placeExits("L", stp, tp, ent + partR * r, partPct > 0)
+                    tEntry    := ent
+                    tStop     := stp
+                    tTP       := tp
+                    tRisk     := r
+                    pendId    := "L"
+                    pendLeft  := entryMode == "Close" ? 1 : retestBars
+                    fired     := true
+                    weekCount += 1
+        else if bar_index - lBar > trigWin
+            lOn := false
+
+// ═════════════ Trade management ═════════════
+if conf
+    if strategy.position_size == 0
+        tPartDone := false
+    else if strategy.position_size[1] != 0 and math.abs(strategy.position_size) < math.abs(strategy.position_size[1])
+        tPartDone := true
+
+    if strategy.position_size < 0
+        if beR > 0 and low <= tEntry - beR * tRisk
+            tStop := math.min(tStop, tEntry)
+        placeExits("S", tStop, tTP, tEntry - partR * tRisk, partPct > 0 and not tPartDone)
+    else if strategy.position_size > 0
+        if beR > 0 and high >= tEntry + beR * tRisk
+            tStop := math.max(tStop, tEntry)
+        placeExits("L", tStop, tTP, tEntry + partR * tRisk, partPct > 0 and not tPartDone)
+
+// ═════════════ Plots ═════════════
+plot(htfMode == "Align" ? dEma : na, "1D EMA (prev day)", color = color.new(color.blue, 40), style = plot.style_stepline)
+plot(strategy.position_size != 0 ? tStop : na, "Stop", color = color.red, style = plot.style_linebr)
+plot(strategy.position_size != 0 ? tTP : na, "Target", color = color.green, style = plot.style_linebr)

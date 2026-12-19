@@ -21,7 +21,11 @@ export type StrategyName =
   | "breakout_retest"
   // ── added Nov 2026 (isNew: true in their config blocks) ──
   | "session_breakout"
-  | "relative_strength";
+  | "relative_strength"
+  // ── added Dec 2026 ──
+  | "momentum_continuation"
+  | "ict_order_block"
+  | "vob_reversal";
 
 export type Regime = "TREND" | "RANGE" | "HIGH_VOL";
 
@@ -33,6 +37,9 @@ export const STRATEGY_LABELS: Record<StrategyName, string> = {
   breakout_retest: "Breakout Retest",
   session_breakout: "Session Breakout",
   relative_strength: "Relative Strength",
+  momentum_continuation: "Momentum Continuation",
+  ict_order_block: "ICT Order Block",
+  vob_reversal: "Zonadan qaytish",
 };
 
 /** Strategy config fields every block may have (old blocks omit the optional ones). */
@@ -47,6 +54,11 @@ interface StrategyCommon {
    * ONLY of silent strategies is not posted to Telegram (and does not use the hourly cap). Website can override.
    */
   telegram?: boolean;
+  /**
+   * true = the entry is a resting LIMIT away from price (OB / FVG retest), valid until the signal's own expiresAt:
+   * anti-late skips the "price ran past the zone" check (price is supposed to be away from the zone).
+   */
+  limitOrder?: boolean;
 }
 
 export function strategyCommon(cfg: EngineConfig, name: StrategyName): StrategyCommon {
@@ -68,6 +80,14 @@ export function isSilentGroup(cfg: EngineConfig, strategies: readonly StrategyNa
 
 export const ENGINE_CONFIG = {
   // ───────────── Universe & data ─────────────
+  /**
+   * Cron cadence (2026-12-11, Vercel Hobby CPU budget): the full scan (data + strategies + decisions) runs once per
+   * `scanEveryMin` slot, `scanDelaySec` after the slot edge (strategies read only CLOSED 15m bars, so extra scans in
+   * the same slot found the same signals). Other calls only update open trades + shadows (light mode).
+   * Measured: one full scan ≈ 0.4 s CPU on a laptop (~1 s on Vercel), light mode is a few Mongo reads.
+   */
+  cycle: { scanEveryMin: 15, scanDelaySec: 2 },
+
   universe: {
     /** Minimum 24h quote volume in USD. Below this, pumps are easy to manipulate → symbol skipped. */
     minQuoteVolumeUsd: 20_000_000,
@@ -106,9 +126,9 @@ export const ENGINE_CONFIG = {
   /** Which strategies may run in each regime. A strategy also needs `enabled: true` below. */
   routing: {
     // Old strategies first (unchanged), new ones appended.
-    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump", "session_breakout", "relative_strength"],
-    RANGE: ["liquidity_sweep", "pre_pump", "funding_squeeze", "session_breakout", "relative_strength"],
-    HIGH_VOL: ["liquidity_sweep", "funding_squeeze", "relative_strength"],
+    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump", "session_breakout", "relative_strength", "momentum_continuation", "ict_order_block", "vob_reversal"],
+    RANGE: ["liquidity_sweep", "pre_pump", "funding_squeeze", "session_breakout", "relative_strength", "ict_order_block", "vob_reversal"],
+    HIGH_VOL: ["liquidity_sweep", "funding_squeeze", "relative_strength", "momentum_continuation", "ict_order_block", "vob_reversal"],
   } as Record<Regime, StrategyName[]>,
 
   /** Rules for strategies marked `isNew: true`. */
@@ -203,6 +223,8 @@ export const ENGINE_CONFIG = {
 
     funding_squeeze: {
       enabled: true,
+      /** Silent since 2026-12-10 (user: "foydasizlarni olib tashla"): live 28.11–10.12 −0.8R (22 closed; last 7d −2.6R) on Telegram. Still tracked. */
+      telegram: false,
       /** Long (short-squeeze) setup: funding below this (frac). −0.0005 = −0.05%. */
       longFundingMax: -0.0005,
       /** Short (long-squeeze) setup: funding above this (frac). 0.0008 = +0.08%. */
@@ -254,6 +276,8 @@ export const ENGINE_CONFIG = {
 
     breakout_retest: {
       enabled: true,
+      /** Silent since 2026-12-10 (user: "foydasizlarni olib tashla"): live 28.11–10.12 −6.3R (0/6 wins; backtest PF 0.38) on Telegram. Still tracked. */
+      telegram: false,
       /** Range = the `rangeBars` 15m bars before the breakout candle. */
       rangeBars: 20,
       /** Range height must be below this × ATR(15m). */
@@ -278,6 +302,8 @@ export const ENGINE_CONFIG = {
 
     session_breakout: {
       enabled: true,
+      /** Silent since 2026-12-10 (user: "foydasizlarni olib tashla"): live 28.11–10.12 −0.4R (3 closed) on Telegram. Still tracked. */
+      telegram: false,
       isNew: true,
       /** One session signal per symbol per UTC day (London and NY together). */
       maxPerSymbolPerDay: 1,
@@ -325,6 +351,8 @@ export const ENGINE_CONFIG = {
 
     relative_strength: {
       enabled: true,
+      /** Silent since 2026-12-10 (user: "foydasizlarni olib tashla"): live 28.11–10.12 −0.4R (6 closed) on Telegram. Still tracked. */
+      telegram: false,
       isNew: true,
       /** RS = symbol return − BTC return (%), measured on 15m closes over these windows. */
       rsShortHours: 4,
@@ -356,6 +384,169 @@ export const ENGINE_CONFIG = {
       /** + this many points per 1% of RS 4h above rsMinPct, capped at rsBonusMax. */
       rsBonusPerPct: 2,
       rsBonusMax: 10,
+    },
+    momentum_continuation: {
+      enabled: true,
+      isNew: true,
+      /** Silent until the backtest + a few live weeks prove it (DB + stats only). */
+      telegram: false,
+      maxPerSymbolPerDay: 2,
+      /** Flag length (15m bars between the impulse extreme and the trigger bar). */
+      flagMinBars: 3,
+      flagMaxBars: 12,
+      /** Impulse start is searched this many 15m bars before the impulse extreme. */
+      impulseMaxBars: 16,
+      /** Impulse height ≥ this × ATR(14, 1H). */
+      impulseAtr1h: 2.5,
+      /** Flag retrace of the impulse (frac). Shallow only: pullback study Dec 2 (< 0.52 = only stable edge). */
+      minDepth: 0.15,
+      maxDepth: 0.5,
+      /** Flag avg volume ≤ this × impulse avg volume (quiet flag). */
+      maxFlagVolRatio: 0.8,
+      /** Trigger bar volume ≥ this × flag avg volume. */
+      triggerVolMult: 1.2,
+      /** BTC 1H return over btcHours must point the same way (alts only). */
+      btcFilter: true,
+      btcHours: 4,
+      /** Entry zone: close → close ± entryZoneAtr × ATR(15m). */
+      entryZoneAtr: 0.3,
+      /** SL = flag extreme ± slBufferAtr × ATR(15m), at least minSlAtr × ATR(15m) from the entry midpoint. */
+      slBufferAtr: 0.15,
+      minSlAtr: 0.7,
+      /** Skip when risk > this × impulse height (stop too wide after a deep flag). */
+      maxRiskImpulseFrac: 0.6,
+      tp1R: 1,
+      /** TP2 = measured move (impulse × mult beyond the broken level), at least tp2MinR. */
+      tp2ImpulseMult: 1,
+      tp2MinR: 2,
+      baseConfidence: 55,
+      impulseBonusPerAtr: 3,
+      impulseBonusMax: 10,
+      shallowDepth: 0.33,
+      shallowBonus: 5,
+    },
+    /** ICT: sweep → BOS → FVG displacement → limit at the order block, 4H trend only. Research: scripts/ict-research.ts. */
+    ict_order_block: {
+      enabled: true,
+      isNew: true,
+      /** Silent until the backtest + live weeks prove it (DB + stats only). */
+      telegram: false,
+      limitOrder: true,
+      maxPerSymbolPerDay: 2,
+      /** 15m pivot: k bars each side. */
+      pivotK: 3,
+      /** Pivots / leg searched in this many 15m bars. */
+      lookbackBars: 120,
+      /** Leg height (origin → leg extreme) ≥ this × ATR(15m). */
+      minDispAtr: 1,
+      /** Limit zone = OB edge ∓ zoneAtr × ATR (lifecycle fills at the edge). */
+      zoneAtr: 0.05,
+      slBufferAtr: 0.1,
+      minRiskAtr: 0.2,
+      maxRiskAtr: 4,
+      /** Resting limit stays valid this long (research: 32 × 15m). */
+      expiryMin: 480,
+      tp1R: 1.5,
+      tp2R: 3,
+      baseConfidence: 55,
+      dispBonusPerAtr: 2,
+      dispBonusMax: 10,
+      /**
+       * Variants (2026-12-10, user's "ICT entry model": sweep → MSS → FVG):
+       *   sweepMode  "pivot" = the previous opposite pivot was swept · "equal" = only an EQL/EQH pair (two pivots
+       *              within eqTolAtr × ATR) swept — the double bottom/top where stops pile up.
+       *   entryMode  "ob" = limit at the order block edge · "fvg" = limit at the proximal edge of the leg's last FVG.
+       *   targetMode "fixed" = tp1R / tp2R · "liquidity" = TP2 at the nearest older swing beyond the leg
+       *              (draw on liquidity, searched in liqLookbackBars), TP1 halfway; rejected under minLiqRR.
+       * Backtest 2026-12-10 (180d, quality gate on, ICT-primary trades; CORE_20 | 12 other coins):
+       *   pivot/ob/fixed  (default)  +37.4R PF 1.56 halves +.16/+.38 | +8.0R PF 1.14 halves −.02/+.17
+       *   pivot/fvg/fixed            +29.1R PF 1.24 halves +.01/+.23 | +25.9R PF 1.30 halves −.01/+.29  (more fills, lower avg)
+       *   equal sweep (EQH/EQL)      +12.7R PF 1.62 on CORE_20, but −5.3R PF 0.71 on the other coins → overfit, rejected
+       *   liquidity target           far fewer signals (often no swing beyond), worse everywhere → rejected
+       * Kept the default; no variant beat it on both coin sets and both halves.
+       */
+      sweepMode: "pivot" as "pivot" | "equal",
+      eqTolAtr: 0.15,
+      entryMode: "ob" as "ob" | "fvg",
+      targetMode: "fixed" as "fixed" | "liquidity",
+      liqLookbackBars: 480,
+      minLiqRR: 1.5,
+    },
+    /**
+     * "Zonadan qaytish" (Volumetric OB Reversal, user's strategy 2026-12-13): strong HTF volumetric OB (zones/vob.ts,
+     * 2+ of 1D/4H/1H overlapping) → liquidity sweep into it → CHoCH by a closed candle → limit at the CHoCH leg's OB.
+     * Research: scripts/vob-research.ts. Silent until the backtest + live weeks prove it.
+     */
+    vob_reversal: {
+      enabled: true,
+      isNew: true,
+      telegram: false,
+      limitOrder: true,
+      maxPerSymbolPerDay: 2,
+      /**
+       * "reversal" = any strong zone (counter-trend allowed, lower confidence) ·
+       * "trend" = only with the 4H trend (state + close vs EMA50 4H), after a pullback of the last 1H leg of depth
+       * minDepth…maxDepth (HH → HL for long), TP1 at the leg's extreme (trendTp "leg"), R:R ≥ trendMinRR.
+       */
+      mode: "reversal" as "reversal" | "trend",
+      trendNeedSeq: false,
+      legLookback1h: 48,
+      minLegAtr1h: 3,
+      minDepth: 0.2,
+      maxDepth: 0.62,
+      trendTp: "leg" as "leg" | "zone",
+      trendMinRR: 1.5,
+      /** Pivot k (bars each side) per timeframe for swings / OB detection. */
+      pivots: { d1: 2, h4: 3, h1: 3, m15: 3 },
+      /** Active zones kept per side per TF (newest first). */
+      maxZonesPerSide: 6,
+      /** Zones of different TFs "coincide" when their boxes overlap within this × ATR(1H). */
+      confTolAtr1h: 0.3,
+      /** Distinct 1D/4H/1H timeframes with an overlapping zone (incl. the zone's own TF). */
+      minHtfTfs: 2,
+      /** Zone tested this many times before the current visit → worn out, skip. */
+      maxPriorTouches: 2,
+      /** Long only from the 4H range's discount half (short: premium). */
+      requireDiscount: true,
+      /** The reversal extreme is searched in this many 15m bars before the CHoCH. */
+      sweepLookback: 16,
+      /** "pivot" = must take out the previous 15m pivot (liquidity) · "zone" = entering the zone is enough. */
+      sweepMode: "pivot" as "pivot" | "zone",
+      sweepPivotLookback: 96,
+      /** The wick may pierce the zone's far edge by at most this × ATR(15m) (more = zone is breaking, not holding). */
+      maxPierceAtr: 1.5,
+      /** CHoCH timeframe; 5m uses `chochPivot5m`. */
+      chochTf: "15m" as "15m" | "5m",
+      chochPivot5m: 2,
+      /** "ob" = limit at the small OB's proximal edge · "mid" = its middle · "market" = at the CHoCH close. */
+      entryMode: "ob" as "ob" | "mid" | "market",
+      zoneAtr: 0.05,
+      /** "zone" = SL beyond the HTF zone's far edge (or the sweep, whichever is further) · "sweep" = beyond the sweep extreme only. */
+      slMode: "zone" as "zone" | "sweep",
+      slBufferAtr: 0.15,
+      minRiskAtr: 0.3,
+      maxRiskAtr: 4,
+      /** TP1 (nearest opposing zone) must be ≥ this many R away. */
+      minRR: 2,
+      /** TP1 capped at this many R (very far zones). */
+      maxTp1R: 4,
+      /** No opposing zone above → TP1 at this many R ("open sky"). */
+      openSkyR: 2.5,
+      /** TP2 fallback (R) when no HTF zone lies beyond TP1. */
+      tp2R: 4,
+      /** true = 15m zones also count as the TP1 blocker; false = only 1D/4H/1H zones. */
+      tp1AnyTf: true,
+      /** Daily trend: "conf" = moves confidence only · "block" = skip against it · "require" = only with it. */
+      dailyFilter: "conf" as "conf" | "block" | "require",
+      /** Zone's volume share (% of active zones on its TF) at least this — "heavy" zones only. */
+      minSharePct: 0,
+      expiryMin: 240,
+      baseConfidence: 62,
+      perExtraTf: 5,
+      dailyBonus: 5,
+      dailyPenalty: 8,
+      heavySharePct: 30,
+      heavyBonus: 3,
     },
   },
 
@@ -465,7 +656,7 @@ export const ENGINE_CONFIG = {
       /** Opposing wall between entry and entry + wallAheadAtr × ATR(15m) in the trade direction (breakout-type strategies). */
       wallAheadAtr: 1,
       wallAheadPts: -6,
-      breakoutStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump"] as string[],
+      breakoutStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump", "momentum_continuation"] as string[],
       /** Supporting wall within wallBehindAtr × ATR(15m) below a long's zone (above a short's). Persisting walls only. */
       wallBehindAtr: 0.5,
       wallBehindPts: 4,
@@ -488,7 +679,7 @@ export const ENGINE_CONFIG = {
       /** Any strategy: − points when joining a crowd that is extreme on the SAME side. */
       crowdWithPts: -3,
       /** Momentum (breakout-type) strategies: + points when taker flow is extreme in the trade direction. */
-      momentumStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump"] as string[],
+      momentumStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump", "momentum_continuation"] as string[],
       takerWithPts: 3,
     },
 
@@ -712,6 +903,20 @@ export const ENGINE_CONFIG = {
     gate: { enabled: true, minAlign: null as number | null, h1Against: true, chochWith4h: true, strategies: [] as string[] },
   },
 
+  // ───────────── Quality gate (2026-12-09) ─────────────
+  /**
+   * Hard filter on ENTRY signals after the analyst gate (status rejected_rr, note starts with "quality:").
+   * Rejected signals are still simulated in the background (shadowNetR) so the filter's cost stays visible.
+   *   minConfidence  reject when the final confidence is below this. Skipped when another strategy fires the same
+   *                  symbol + direction in the same cycle (confluence is the best grade: B +0.30R, PF 1.74).
+   *   noDeepPullback reject trend_pullback when tp_deep (pullback deeper than shape.deepFib of the impulse).
+   * 180d × CORE_20, post-hoc on 1712 trades (halves split by date):
+   *   confidence <60: −0.08R/trade, negative in both halves · tp_deep: −0.09R, worse in both halves
+   *   (also found independently on 2026-12-02: only shallow pullbacks have an edge)
+   *   Telegram strategies: +18R PF 1.03 DD 67R → +63R PF 1.26 DD 24R, halves −38/+56 → +6/+57.
+   */
+  quality: { enabled: true, minConfidence: 60, noDeepPullback: true },
+
   // ───────────── Dedup / cooldown ─────────────
   cooldown: {
     /** Same symbol + strategy + direction is silenced for this long after a signal. */
@@ -736,6 +941,14 @@ export const ENGINE_CONFIG = {
      * (status "timeout"). Aimed at "instant" losers that never move our way. `strategies` empty = all.
      */
     timeStop: { enabled: false, afterMin: 120, minMfeR: 0.5, strategies: [] as string[] },
+    /**
+     * Early breakeven (before TP1 only): once the trade has been `triggerR` in profit, the stop moves to
+     * entry + `lockR` (closes as "be"). Aimed at "gave back" losers (+1R, then the full stop).
+     * 2026-12-09 sweep (180d, CORE_20 + 12 OOS coins, quality gate on): HURTS — 0.8R −27R / 1.0R −13R on CORE_20,
+     * mixed on OOS. The trailing runner is where the profit comes from; keep off. (Also tested then: tp1ClosePct
+     * 0.3/0.7, trailAtrMult 1.0/2.5, maxHold 24h — all within noise or worse; nothing changed.)
+     */
+    earlyBe: { enabled: false, triggerR: 1, lockR: 0 },
     /** Max open/pending signals updated per run (Binance load). */
     maxUpdatesPerRun: 40,
   },

@@ -6,13 +6,17 @@ import { calculateEMA } from "./indicators.service";
 import { runFqScan } from "./fq-scanner.service";
 import { FQ_PROFILES, type FqProfile, type FqStrategyId } from "./fq.strategy.service";
 import { evaluateSignalOutcome, SIGNAL_MAX_BARS } from "./fq-strategy/outcome";
-import { runMomentumRebalance } from "./momentum.service";
+import { STOP_NODE_FILTER, stopNodeRatio } from "./fq-strategy/volume-profile";
+import { buildResultPost } from "./fq-strategy/result-post";
+import { runCarryRebalance } from "./carry.service";
+import { runSwingCycle } from "./swing.service";
+import { runTopCycle } from "./top.service";
 import { getRegimeGate } from "./market-regime.service";
 import { mtfAllows } from "./signal-quality.service";
 import { SMC_INTERVAL, SMC_INTERVAL_MS, runSmcSignals, updatePendingSmc } from "./smc.service";
-import { CHECKER_INTERVAL, CHECKER_INTERVAL_MS, runCheckerSignals } from "./signal-checker/telegram";
-import { MTF_INTERVAL, MTF_INTERVAL_MS, MTF_LABEL, runMtfSignals, updatePendingMtf } from "./mtf-strategy/signals";
-import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "./telegram.service";
+import { CHECKER_INTERVAL, CHECKER_INTERVAL_MS } from "./signal-checker/telegram";
+import { MTF_INTERVAL, MTF_INTERVAL_MS, MTF_LABEL, updatePendingMtf } from "./mtf-strategy/signals";
+import { isTelegramConfigured, marketTopic, messageLink, sendResultPost, sendTelegramMessage, sendTelegramPhoto, targetChatId } from "./telegram.service";
 import type {
   FqScanCoin,
   SignalRecord,
@@ -141,6 +145,9 @@ export async function buildSwingSignalChart(coin: FqScanCoin): Promise<Buffer> {
   });
 }
 
+/** FQ pipeline scans TELEGRAM_SIGNAL_MARKET → its Telegram topic (spot / futures). */
+const fqTopic = () => marketTopic(env.TELEGRAM_SIGNAL_MARKET);
+
 /** Rasm + matn; rasm chizish yoki sendPhoto xato bersa — oddiy matn (signal yo'qolmaydi). */
 async function sendWithChart(symbol: string, text: string, chart: () => Promise<Buffer>, why: string | null = null): Promise<number> {
   const full = why ? `${text}\n\n${why}` : text;
@@ -150,11 +157,11 @@ async function sendWithChart(symbol: string, text: string, chart: () => Promise<
   let messageId: number;
   try {
     image = await chart();
-    messageId = await sendTelegramPhoto(image, split ? text : full);
-    if (split) await sendTelegramMessage(why!, { replyTo: messageId }).catch((e: unknown) => console.error("why reply:", e));
+    messageId = await sendTelegramPhoto(image, split ? text : full, { topic: fqTopic() });
+    if (split) await sendTelegramMessage(why!, { replyTo: messageId, topic: fqTopic() }).catch((e: unknown) => console.error("why reply:", e));
   } catch (error) {
     console.error(`Signal grafigi ${symbol}:`, error instanceof Error ? error.message : error);
-    messageId = await sendTelegramMessage(full);
+    messageId = await sendTelegramMessage(full, { topic: fqTopic() });
   }
   return messageId;
 }
@@ -167,20 +174,23 @@ const STATUS_MESSAGES: Partial<Record<SignalStatus, (r: number) => string>> = {
   expired: (r) => `⌛ <b>Muddat o'tdi</b> — yopilmadi, hozirgi natija ${r >= 0 ? "+" : ""}${r.toFixed(2)}R`,
 };
 
+function strategyLabel(strategy: string | null | undefined): string {
+  return strategy === "smc_4h"
+    ? "SMC 4H"
+    : strategy === "smc_5m"
+      ? "SMC 5M"
+      : strategy === "smc_mtf"
+        ? MTF_LABEL
+        : (FQ_PROFILES[(strategy ?? "fq_v3") as FqStrategyId]?.label ?? String(strategy));
+}
+
 function buildStatusMessage(doc: FqSignalDoc, status: SignalStatus, resultR: number | null): string | null {
   const builder = STATUS_MESSAGES[status];
   if (!builder) return null;
-  const label =
-    doc.strategy === "smc_4h"
-        ? "SMC 4H"
-        : doc.strategy === "smc_5m"
-          ? "SMC 5M"
-          : doc.strategy === "smc_mtf"
-            ? MTF_LABEL
-          : FQ_PROFILES[(doc.strategy ?? "fq_v3") as FqStrategyId].label;
-  const head = `${doc.side === "long" ? "LONG" : "SHORT"} · ${escapeHtml(pairLabel(doc.symbol))} · ${escapeHtml(label)}`;
+  const head = `${doc.side === "long" ? "LONG" : "SHORT"} · ${escapeHtml(pairLabel(doc.symbol))} · ${escapeHtml(strategyLabel(doc.strategy))}`;
   return `${builder(resultR ?? 0)}\n<i>${head}</i>`;
 }
+
 
 // ───────────── Signal sikli ─────────────
 
@@ -254,7 +264,10 @@ async function updateOpenSignals(errors: string[]): Promise<number> {
             : [outcome.status];
         for (const status of statuses) {
           const text = buildStatusMessage(doc, status, outcome.resultR);
-          if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId });
+          if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId, topic: marketTopic(doc.marketType) });
+          // TP1 in a combined update is +1R on its own; the final status carries the total.
+          const post = buildResultPost(doc, strategyLabel(doc.strategy), status, status === "tp1" ? 1 : outcome.resultR, messageLink(targetChatId(), doc.telegramMessageId));
+          if (post) await sendResultPost(post);
         }
       }
     } catch (error) {
@@ -271,6 +284,23 @@ function enabledFqProfiles(): FqProfile[] {
   if (env.FQ_1H_SIGNALS_ENABLED) list.push(FQ_PROFILES.fq_v3);
   if (env.FQ_4H_SIGNALS_ENABLED) list.push(FQ_PROFILES.fq_4h);
   return list;
+}
+
+/**
+ * Swing 1H: kirish–stop orasidagi eng katta hajm tuguni (volume profile). Faqat fq_v3 da sinalgan.
+ * null — tekshirilmaydi yoki ma'lumot olinmadi (signal o'tadi).
+ */
+async function stopNodeOf(profile: FqProfile, coin: FqScanCoin, errors: string[]): Promise<number | null> {
+  if (profile.id !== "fq_v3" || !env.SIGNAL_QUALITY_FILTERS_ENABLED) return null;
+  try {
+    const candles = await getKlines(coin.symbol, coin.timeframe, 500, coin.marketType);
+    const signalAt = new Date(coin.signalTime!).getTime();
+    const t = candles.findIndex((c) => c.openTime === signalAt);
+    return t + 1 < STOP_NODE_FILTER.bars ? null : stopNodeRatio(candles, t, coin.entry, coin.stopLoss);
+  } catch (error) {
+    errors.push(`Volume profile ${coin.symbol}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
 }
 
 /** Bitta FQ profili: skaner → yangi signallar → Telegram. */
@@ -307,9 +337,12 @@ async function runFqSignals(
     // Yuqori TF tasdig'i (1D EMA50/200) — strategiyaga qoida bo'lsa.
     if (!(await mtfAllows(profile.id, coin.symbol, coin.side as "long" | "short", coin.marketType, errors))) continue;
 
+    const stopNode = await stopNodeOf(profile, coin, errors);
+
     let doc: FqSignalDoc;
     try {
       doc = await FqSignal.create({
+        stopNode,
         strategy: profile.id,
         symbol: coin.symbol,
         marketType: coin.marketType,
@@ -329,6 +362,9 @@ async function runFqSignals(
     }
     newSignals += 1;
     openSymbols.add(coin.symbol);
+
+    // Stop oldida hajm tuguni yo'q — Telegram/Top'ga chiqmaydi, lekin natijasi bazada kuzatiladi.
+    if (stopNode !== null && stopNode < STOP_NODE_FILTER.minRatio) continue;
 
     if (!telegramActive() || sent >= env.TELEGRAM_MAX_SIGNALS_PER_RUN || dailyLeft <= 0) continue;
     try {
@@ -355,15 +391,27 @@ export async function runSignalCycle(): Promise<SignalRunResult> {
   const runs: { id: string; run: () => Promise<{ scanned: number; newSignals: number; sent: number }> }[] = [
     ...enabledFqProfiles().map((profile) => ({ id: profile.label, run: () => runFqSignals(profile, errors) })),
     ...(env.SMC_4H_SIGNALS_ENABLED ? [{ id: "SMC 4H", run: () => runSmcSignals(errors) }] : []),
-    ...(env.SMC_5M_SIGNALS_ENABLED ? [{ id: "SMC 5M", run: () => runCheckerSignals(errors) }] : []),
-    ...(env.MTF_SIGNALS_ENABLED ? [{ id: MTF_LABEL, run: () => runMtfSignals(errors) }] : []),
-    ...(env.MOMENTUM_SIGNALS_ENABLED
+    // 2026-12-10: faqat foyda berayotgan manbalar Telegramga yuboradi. Olib tashlandi (live 28.11–10.12):
+    // SMC 5M (0/3, −3R), SMC MTF (−3.4R), haftalik Momentum savati (backtest kuchsiz, savat — oddiy signal emas).
+    // Ochiq SMC/MTF signallari pastda (updatePending*) yopilguncha kuzatiladi.
+    ...(env.CARRY_SIGNALS_ENABLED
       ? [
           {
-            id: "Momentum",
+            id: "Funding Carry",
             run: async () => {
-              const r = await runMomentumRebalance();
+              const r = await runCarryRebalance();
               return { scanned: 0, newSignals: r.rebalanced ? 1 : 0, sent: r.sent ? 1 : 0 };
+            },
+          },
+        ]
+      : []),
+    ...(env.SWING_SIGNALS_ENABLED
+      ? [
+          {
+            id: "Swing 4H",
+            run: async () => {
+              const r = await runSwingCycle(errors);
+              return { scanned: r.scanned, newSignals: r.newSignals + r.updated, sent: r.sent };
             },
           },
         ]
@@ -396,6 +444,15 @@ export async function runSignalCycle(): Promise<SignalRunResult> {
     errors.push(`${MTF_LABEL} pending: ${error instanceof Error ? error.message : String(error)}`);
   }
   updated += await updateOpenSignals(errors);
+
+  // Oxirida: manbalar yangi signallarini yuborib, holatlarini yangilab bo'lgach — Top kurator.
+  try {
+    const top = await runTopCycle(errors);
+    sent += top.sent;
+    updated += top.updated;
+  } catch (error) {
+    errors.push(`Top: ${error instanceof Error ? error.message : String(error)}`);
+  }
 
   return {
     scanned,

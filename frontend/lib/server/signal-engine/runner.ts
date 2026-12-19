@@ -13,9 +13,10 @@ import mongoose from "mongoose";
 import { env } from "../config/env";
 import { EngineSignal, type EngineSignalDoc } from "../models/EngineSignal";
 import { getKlinesRange } from "../services/binance.service";
-import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../services/telegram.service";
+import { isTelegramConfigured, messageLink, sendResultPost, sendTelegramMessage, sendTelegramPhoto, targetChatId } from "../services/telegram.service";
 import { buildEngineSignalChart } from "./chart";
 import { SignalBook, applyDecisions, rawKey } from "./book";
+import { claimSlot, cpuMs } from "../utils/cron-slot";
 import { ENGINE_CONFIG, isSilentGroup, type EngineConfig, type StrategyName } from "./config";
 import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
@@ -31,7 +32,7 @@ import { ProviderRun } from "./providers/runtime";
 import { decide, evaluateSymbol } from "./pipeline";
 import { runRiskLive, type LiveRiskResult } from "./risk/live";
 import { liveConfig } from "./settings";
-import { formatEntryCore, formatEntryWhy, formatGroup, formatUpdate, formatUpgrade, strategyList, visibleLength } from "./telegram-format";
+import { formatEntryCore, formatEntryWhy, formatGroup, formatResultPost, formatUpdate, formatUpgrade, strategyList, visibleLength } from "./telegram-format";
 import type { BookEntry, Decision, Direction, Grade, Invalidation, SignalKind } from "./types";
 
 export interface EngineRunResult {
@@ -58,6 +59,10 @@ export interface EngineRunResult {
   errors: string[];
   ranAt: string;
   tookMs: number;
+  /** "scan" = full strategy run; "light" = only open trades + shadows (scan already ran this slot). */
+  mode: "scan" | "light";
+  /** CPU ms spent in this run (Vercel budget). */
+  cpuMs: number;
 }
 
 export function engineTelegramActive(): boolean {
@@ -174,11 +179,11 @@ async function sendSignal(group: Decision["group"], replyTo: number | null | und
   let messageId: number;
   try {
     image = await buildEngineSignalChart(group);
-    messageId = await sendTelegramPhoto(image, split ? formatEntryCore(group) : text, { replyTo });
-    if (split) await sendTelegramMessage(formatEntryWhy(group), { replyTo: messageId }).catch((e: unknown) => console.error("why reply:", e));
+    messageId = await sendTelegramPhoto(image, split ? formatEntryCore(group) : text, { replyTo, topic: "futures" });
+    if (split) await sendTelegramMessage(formatEntryWhy(group), { replyTo: messageId, topic: "futures" }).catch((e: unknown) => console.error("why reply:", e));
   } catch (error) {
     console.error(`Engine chart ${group.symbol}:`, error instanceof Error ? error.message : error);
-    messageId = await sendTelegramMessage(text, { replyTo });
+    messageId = await sendTelegramMessage(text, { replyTo, topic: "futures" });
   }
   return messageId;
 }
@@ -201,7 +206,7 @@ async function persistDecisions(decisions: Decision[], created: Map<Decision, Bo
           { new: true },
         );
         if (doc?.telegramMessageId && telegram) {
-          await sendTelegramMessage(formatUpgrade(d.group, added), { replyTo: doc.telegramMessageId });
+          await sendTelegramMessage(formatUpgrade(d.group, added), { replyTo: doc.telegramMessageId, topic: "futures" });
         } else if (doc && !doc.telegramMessageId && telegram && !isSilentGroup(cfg, d.group.strategies)) {
           // A silent group just got a Telegram strategy → first message for it, with the levels being tracked.
           const tracked = { entryZoneLow: doc.entryZoneLow, entryZoneHigh: doc.entryZoneHigh, stopLoss: doc.stopLoss, tp1: doc.tp1, tp2: doc.tp2 };
@@ -251,7 +256,7 @@ async function markReplaced(d: Decision, entry: BookEntry, telegram: boolean): P
     const g = d.group;
     await sendTelegramMessage(
       `🔁 <b>Replaced by better setup</b> — ${g.direction === "long" ? "LONG" : "SHORT"} ${g.symbol} (Grade ${g.grade}: ${strategyList(g.strategies)})\nThis signal is cancelled (was not filled).`,
-      { replyTo: old.telegramMessageId },
+      { replyTo: old.telegramMessageId, topic: "futures" },
     );
   }
 }
@@ -330,7 +335,7 @@ async function candlesFor(doc: EngineSignalDoc, plan: TradePlan, prev: TradeStat
 async function updateShadows(cfg: EngineConfig, now: number, errors: string[]): Promise<number> {
   if (!cfg.risk.shadow.enabled) return 0;
   const docs = await EngineSignal.find({
-    decision: "risk_blocked",
+    $and: [{ $or: [{ decision: "risk_blocked" }, { decision: "rejected_rr", note: /^quality:/ }] }],
     kind: "entry",
     stopLoss: { $ne: null },
     $or: [{ shadowStatus: null }, { shadowStatus: { $in: ["pending", "open", "tp1"] } }],
@@ -397,7 +402,17 @@ async function updateActive(cfg: EngineConfig, now: number, errors: string[]): P
       if (telegram && doc.telegramMessageId) {
         for (const event of events) {
           const text = formatUpdate(event, { symbol: doc.symbol, direction: doc.direction, plan, state, tp1ClosePct: cfg.lifecycle.tp1ClosePct });
-          if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId });
+          if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId, topic: "futures" });
+          const post = formatResultPost(event, {
+            symbol: doc.symbol,
+            direction: doc.direction,
+            plan,
+            state,
+            tp1ClosePct: cfg.lifecycle.tp1ClosePct,
+            strategy: doc.primaryStrategy,
+            link: messageLink(targetChatId(), doc.telegramMessageId),
+          });
+          if (post) await sendResultPost(post);
         }
       }
     } catch (error) {
@@ -409,9 +424,31 @@ async function updateActive(cfg: EngineConfig, now: number, errors: string[]): P
 
 // ───────────── cycle ─────────────
 
-export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now: number = Date.now()): Promise<EngineRunResult> {
+export async function runEngineCycle(
+  baseCfg: EngineConfig = ENGINE_CONFIG,
+  now: number = Date.now(),
+  opts: { forceScan?: boolean } = {},
+): Promise<EngineRunResult> {
   const started = Date.now();
+  const cpu0 = cpuMs();
   const errors: string[] = [];
+
+  // Light mode: the full scan already ran in this slot → only advance open trades and shadows.
+  const scanDue =
+    opts.forceScan ||
+    (await claimSlot("engine-scan", baseCfg.cycle.scanEveryMin * 60_000, now, baseCfg.cycle.scanDelaySec * 1000));
+  if (!scanDue) {
+    const updated = await updateActive(baseCfg, now, errors);
+    const shadowUpdated = await updateShadows(baseCfg, now, errors).catch((e: unknown) => {
+      errors.push(`shadow: ${e instanceof Error ? e.message : String(e)}`);
+      return 0;
+    });
+    return {
+      universe: 0, evaluated: 0, regimes: {}, rawSignals: 0, decisions: {}, sent: 0, telegram: engineTelegramActive(),
+      updated, risk: null, shadowUpdated, errors, ranAt: new Date(now).toISOString(), tookMs: Date.now() - started,
+      mode: "light", cpuMs: cpuMs() - cpu0,
+    };
+  }
   // Website strategy toggles (fail open to the config file).
   const cfg = await liveConfig(baseCfg).catch((e: unknown) => {
     errors.push(`settings: ${e instanceof Error ? e.message : String(e)}`);
@@ -533,5 +570,7 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
     errors,
     ranAt: new Date(now).toISOString(),
     tookMs: Date.now() - started,
+    mode: "scan",
+    cpuMs: cpuMs() - cpu0,
   };
 }
